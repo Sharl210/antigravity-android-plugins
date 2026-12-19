@@ -1,0 +1,10 @@
+Chrome DevTools · Live Browser for Codex Android
+
+Based on the Android browser plugin published by the Chrome DevTools Team
+and Yhoanes, version 2.0.0-android, Apache License 2.0.
+Original project: https://github.com/Yhoanes/antigravity-android-plugins
+Fork point: 382582eb563e507ae4230b248158e965b8c10fa9
+
+Changes by Sharl210: the host provides the MCP endpoint, tab grants, a
+private Chromium debugging pipe, temporary profiles and on-demand frames.
+This package uses Node built-ins only. Chromium is supplied separately.

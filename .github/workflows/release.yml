@@ -1,0 +1,37 @@
+name: Android plugin release
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-plugin-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'Sharl210/antigravity-android-plugins' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test two isolated tabs in Chrome
+        run: |
+          export CHROME="$(command -v google-chrome)"
+          node --test tests/browser.test.cjs
+      - name: Package and verify
+        run: |
+          python3 build-release.py
+          cd dist
+          sha256sum -c SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(node -p "require('./dist/catalog.json').tag")"
+          gh release create "$tag" dist/* --target "$GITHUB_SHA" --latest --title "Codex Android 插件 $tag" --notes-file RELEASE.md

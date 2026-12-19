@@ -1,0 +1,30 @@
+{
+  "name": "chrome-devtools-plugin",
+  "displayName": "Chrome DevTools · Live Browser",
+  "version": "2.1.0-android",
+  "description": "Chromium tabs shared by the Codex Android sidebar and authorized chats. Temporary profiles, private CDP transport and per-page access.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Chrome DevTools Team & Yhoanes (Android Port)",
+    "email": "devtools-dev@chromium.org"
+  },
+  "repository": "https://github.com/Sharl210/antigravity-android-plugins",
+  "license": "Apache-2.0",
+  "keywords": [
+    "chrome",
+    "devtools",
+    "browser",
+    "live-browser",
+    "cdp",
+    "mcp",
+    "mcp-app",
+    "puppeteer",
+    "debugging",
+    "automation",
+    "performance",
+    "lighthouse"
+  ],
+  "minAppVersion": "26.51215.12",
+  "apiVersion": 1,
+  "entry": "browser.cjs"
+}
