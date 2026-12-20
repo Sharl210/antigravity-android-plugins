@@ -63,7 +63,7 @@ function launch({chrome,temporary,profile:stored,observe=()=>{},event,exit}) {
       const timer=setTimeout(()=>{
         waiting.delete(id);
         reject(Error("No response from "+method));
-      },12000);
+      },method==="Target.setDiscoverTargets"?45000:12000);
       waiting.set(id,{method,resolve:v=>{clearTimeout(timer);resolve(v);},reject:e=>{clearTimeout(timer);reject(e);}});
       input.write(JSON.stringify({id,method,params,sessionId})+"\0");
     });

@@ -13,7 +13,7 @@ test("only web addresses without inline credentials",()=>{
   assert.equal(urlFor("example.org"),"https://example.org/");
 });
 
-test("private pipe, two real pages, versioning and user takeover",{timeout:45000},async t=>{
+test("private pipe, two real pages, versioning and user takeover",{timeout:105000},async t=>{
   const dir=fs.mkdtempSync(path.join(require("node:os").tmpdir(),"ce-chrome-"));
   const fixture=http.createServer((req,res)=>{
     res.setHeader("Content-Type","text/html");
@@ -104,7 +104,7 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:45000
   assert.deepEqual((await call("tabs")).tabs,[]);
 });
 
-test("profile keeps site login across restart and editable touch focuses input",{timeout:45000},async t=>{
+test("profile keeps site login across restart and editable touch focuses input",{timeout:105000},async t=>{
   const dir=fs.mkdtempSync(path.join(require("node:os").tmpdir(),"ce-profile-"));
   const server=http.createServer((req,res)=>{
     if(req.url==="/set")res.setHeader("Set-Cookie","fixture=yes; Max-Age=3600; HttpOnly; Path=/");
