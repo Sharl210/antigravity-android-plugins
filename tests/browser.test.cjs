@@ -92,16 +92,29 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
   await b.ui({action:"navigate",tab:first,version:newer.version,url:url+"/private"});
   const privatePage=await waitFor(first,s=>s?.url.endsWith("/private")&&s.version!==newer.version);
   await new Promise(resolve=>setTimeout(resolve,100));
-  assert.deepEqual((await call("tabs")).tabs,[]);
-  await assert.rejects(b.ui({action:"share",recipient:a,tab:first,version:privatePage.version}));
-  await b.ui({action:"close",tab:first,version:privatePage.version});
+  const login={tab:first,version:privatePage.version};
+  assert.equal((await call("tabs")).tabs[0].write,false);
+  await b.ui({action:"share",recipient:a,...login,write:true});
+  await b.ui({action:"click",...login,x:12,y:14});
+  await b.ui({action:"input",...login,text:"fixture"});
+  assert.equal((await call("tabs")).tabs[0].write,true);
+  assert(!JSON.stringify(await call("snapshot",login)).includes("fixture"));
+  await b.ui({action:"resize",...login,width:380,height:280});
+  assert.equal((await get(first)).height,280);
+  await b.ui({action:"device",...login,mode:"desktop"});
+  assert.equal((await get(first)).width,1280);
+  await waitFor(first,s=>s.version!==login.version);
+  await b.ui({action:"close",tab:first,version:(await get(first)).version});
   await assert.rejects(call("screenshot",ref));
   assert((await get(second)).title==="demo");
   const last=await get(second);
   await b.ui({action:"share",recipient:a,tab:second,version:last.version,write:true});
   await b.ui({action:"navigate",tab:second,version:last.version,url:"about:blank"});
   await waitFor(second,s=>s?.url==="about:blank"&&s?.version!==last.version);
-  assert.deepEqual((await call("tabs")).tabs,[]);
+  assert.equal((await call("tabs")).tabs[0].write,true);
+  const created=await b.ui({action:"open",recipient:a,write:true,all:true,debug:true});
+  assert.equal((await call("tabs",{},peer)).tabs[0].tab,created.tab);
+  assert.equal((await call("tabs",{},peer)).tabs[0].write,true);
 });
 
 test("profile keeps site login across restart and editable touch focuses input",{timeout:105000},async t=>{

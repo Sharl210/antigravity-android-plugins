@@ -1,7 +1,7 @@
 {
   "name": "chrome-devtools-plugin",
   "displayName": "Chrome DevTools · Live Browser",
-  "version": "2.2.0-android",
+  "version": "2.3.0-android",
   "description": "Chromium tabs shared by the Codex Android sidebar and authorized chats. Account profiles, private CDP transport and per-page access.",
   "logo": "assets/logo.svg",
   "author": {
@@ -24,7 +24,7 @@
     "performance",
     "lighthouse"
   ],
-  "minAppVersion": "26.51215.16",
+  "minAppVersion": "26.51215.18",
   "apiVersion": 1,
   "entry": "browser.cjs"
 }
