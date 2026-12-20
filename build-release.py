@@ -6,7 +6,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_STORED
 root = Path(__file__).resolve().parent
 dest = root / "dist"
 dest.mkdir(exist_ok=True)
-tag = "plugins-v2.4.0"
+tag = "plugins-v2.5.0"
 base = "https://github.com/Sharl210/antigravity-android-plugins/releases/download/" + tag + "/"
 plugins = []
 source = root / "src/chrome-devtools-plugin"

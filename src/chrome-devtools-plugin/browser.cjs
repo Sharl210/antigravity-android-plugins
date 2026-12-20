@@ -47,12 +47,14 @@ function create(options) {
     p.marker=null;
   }
   function change(p,url,navigation) {
+    if(navigation)endCast(p);
     if(url && originOf(url)!==originOf(p.url)){p.marker=null;p.log=[];p.picked=null;}
     if(navigation){p.version=randomUUID();p.picked=null;p.log=[];p.marker=null;}
     if(url)p.url=url;
   }
   function remove(p) {
     if(!p)return;
+    endCast(p);
     pages.delete(p.tab);
     sessions.delete(p.session);
     targets.delete(p.target);
@@ -74,6 +76,15 @@ function create(options) {
     }
     const p=sessions.get(sessionId);
     if(!p)return;
+    if(method==="Page.screencastFrame"){
+      const cast=p.cast;
+      if(cast&&cast.version===p.version){
+        cast.image=params.data;
+        cast.ready?.();
+      }
+      void send(p,"Page.screencastFrameAck",{sessionId:params.sessionId}).catch(()=>{});
+      return;
+    }
     if(method==="Page.frameNavigated"&&!params.frame.parentId) {
       change(p,params.frame.url,true);
       p.frame=params.frame.id;
@@ -84,7 +95,7 @@ function create(options) {
         if(p.version===version&&title)p.title=title;
       }).catch(()=>{});
     }
-    if(method==="Page.navigatedWithinDocument"&&params.frameId===p.frame)change(p,params.url,true);
+    if(method==="Page.navigatedWithinDocument"&&params.frameId===p.frame)change(p,params.url,false);
     if(method==="Network.responseReceived")record(p,{type:params.type,status:params.response.status,origin:originOf(params.response.url)});
     if(method==="Runtime.consoleAPICalled")record(p,{console:params.type,arguments:params.args.length});
     if(method==="Runtime.exceptionThrown")record(p,{console:"exception",line:params.exceptionDetails.lineNumber});
@@ -98,6 +109,7 @@ function create(options) {
   }
   async function stop(){
     const instance=browser;
+    for(const p of pages.values())endCast(p);
     browser=null;
     starting=null;
     for(const p of pages.values())revoke(p);
@@ -147,10 +159,19 @@ function create(options) {
     // Keep input coordinates in CSS pixels. Bound the decoded backing store per visible page.
     const ratio=Number(a.dpr)||p.dpr||1;
     const density=Math.max(1,Math.min(ratio*(a.width||p.viewWidth||width)/width,Math.sqrt(4608000/(width*height))));
+    endCast(p);
+    p.layout=(p.layout||0)+1;
     await send(p,"Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:density,mobile});
     p.dpr=ratio;p.density=density;
     Object.assign(p,{width,height,mobile,mode,custom:ua,viewWidth:a.width||p.viewWidth,viewHeight:a.height||p.viewHeight});
-    if(!reset)await js(p,'document.activeElement?.matches("input,textarea,[contenteditable]")&&document.activeElement.scrollIntoView({block:"nearest"})').catch(()=>{});
+    if(!reset)p.focusRect=await js(p,'('+String(function(){
+      const e=document.activeElement;
+      if(!e?.matches("input,textarea,[contenteditable]"))return null;
+      const r=e.getBoundingClientRect();
+      if(r.bottom>innerHeight||r.top<0)e.scrollIntoView({block:"nearest",behavior:"instant"});
+      const {left,top,width,height}=e.getBoundingClientRect();
+      return {left,top,width,height};
+    })+')()').catch(()=>null);
   }
   async function share(p,a){
     const {owner,workspace,threadId,label}=a.recipient||{};
@@ -193,7 +214,7 @@ function create(options) {
   }
   function info(p,local=false){
     const base={tab:p.tab,version:p.version,title:p.title,url:local?p.url:publicAddress(p.url),width:p.width,height:p.height};
-    return local?{...base,mode:p.mode,ua:p.custom,marker:p.marker,last:p.last,dialog:p.dialog,pending:p.pending,
+    return local?{...base,layout:p.layout,mode:p.mode,ua:p.custom,marker:p.marker,last:p.last,dialog:p.dialog,pending:p.pending,
       active:p.active,writer:p.writers,paused:p.paused,dpr:p.dpr,density:p.density,grants:[...p.grants.values()].map(({key,debug,project,threadId,all,label})=>({key,debug,project,threadId,all,label,write:p.writers===key}))}:base;
   }
   const list=()=>Array.from(pages.values(),p=>info(p,true));
@@ -222,20 +243,36 @@ function create(options) {
     try{
       const {result}=await send(p,"Runtime.callFunctionOn",{objectId:object.objectId,returnByValue:true,
         functionDeclaration:String(function(){
-          if(!this.isConnected||this.ownerDocument!==document||this.closest("input,textarea,[contenteditable],iframe"))return null;
-          const r=this.getBoundingClientRect(), parts=[];
-          for(let n=this;n;n=n.parentElement){
+          const e=this.closest("input,textarea,select,button,a,[role=button],[contenteditable]")||this;
+          if(!this.isConnected||e.matches("iframe,frame"))return null;
+          const parts=[];
+          for(let n=e;n;n=n.parentElement){
             const pos=n.parentElement?Array.from(n.parentElement.children).indexOf(n)+1:1;
             parts.unshift(CSS.escape(n.localName)+":nth-child("+pos+")");
           }
-          const selector=parts.join(" > ");
-          const x=r.x+r.width/2,y=r.y+r.height/2;
-          return {selector:document.querySelector(selector)===this?selector:null,tag:this.localName,
-            role:this.getAttribute("role"),name:this.getAttribute("aria-label"),text:(this.innerText||"").trim(),
-            x,y,visible:this.contains(document.elementFromPoint(x,y)),left:r.x,top:r.y,width:r.width,height:r.height};
+          const selector=parts.join(" > "),doc=e.ownerDocument;
+          const field=e.matches("input,textarea,select,[contenteditable]");
+          return {selector:doc.querySelector(selector)===e?selector:null,tag:e.localName,
+            type:e.getAttribute("type"),role:e.getAttribute("role"),
+            name:e.getAttribute("aria-label")||e.labels?.[0]?.innerText||e.getAttribute("name")||e.getAttribute("placeholder")||e.id,
+            text:field?"":(e.innerText||"").trim()};
         })});
-      if(!result.value||p.picked!==pick)throw Error("Page changed");
-      return {...result.value,ref:pick.ref};
+      if(!result?.value)throw Error("Cannot locate control in frame");
+      const {result:control}=await send(p,"Runtime.callFunctionOn",{objectId:object.objectId,
+        functionDeclaration:'function(){return this.closest("input,textarea,select,button,a,[role=button],[contenteditable]")||this}'});
+      let box;
+      try{
+        const {model}=await send(p,"DOM.getBoxModel",{objectId:control.objectId});
+        box=model.border;
+      }finally{
+        if(control.objectId)await send(p,"Runtime.releaseObject",{objectId:control.objectId}).catch(()=>{});
+      }
+      const xs=box.filter((_,i)=>!(i%2)),ys=box.filter((_,i)=>i%2);
+      const left=Math.min(...xs),top=Math.min(...ys),width=Math.max(...xs)-left,height=Math.max(...ys)-top;
+      const x=left+width/2,y=top+height/2;
+      if(p.picked!==pick||!width||!height)throw Error("Page changed");
+      return {...result.value,frameId:pick.frameId,ref:pick.ref,left,top,width,height,x,y,
+        visible:x>=0&&x<p.width&&y>=0&&y<p.height};
     }finally{await send(p,"Runtime.releaseObject",{objectId:object.objectId}).catch(()=>{});}
   }
   function coord(n,size) {
@@ -280,8 +317,9 @@ function create(options) {
       if(op==="pick"){
         const node=await send(p,"DOM.getNodeForLocation",{x,y});
         guard();
-        p.picked={id:node.backendNodeId,ref:randomUUID()};
-        return describe(p,p.picked);
+        p.picked={id:node.backendNodeId,frameId:node.frameId||p.frame,ref:randomUUID()};
+        try{return await describe(p,p.picked);}
+        catch{throw Error("Cannot locate control in frame");}
       }
       if(!p.mobile){
         const point={x,y,button:"left",clickCount:1};
@@ -294,6 +332,42 @@ function create(options) {
       return;
     }
     throw Error("Unknown browser action");
+  }
+  function endCast(p){
+    const cast=p.cast;
+    if(!cast)return;
+    p.cast=null;
+    clearTimeout(cast.timer);
+    cast.ready?.();
+    if(browser&&pages.get(p.tab)===p)void send(p,"Page.stopScreencast").catch(()=>{});
+  }
+  async function motion(p){
+    if(p.noCast)return shot(p);
+    if(!p.cast){
+      for(const other of pages.values())if(other.cast)endCast(other);
+      const cast=p.cast={version:p.version};
+      try{
+        await send(p,"Page.bringToFront");
+        if(cast!==p.cast)return;
+        await send(p,"Page.startScreencast",{format:"jpeg",quality:88,everyNthFrame:1,
+          maxWidth:Math.round(p.width*p.density),maxHeight:Math.round(p.height*p.density)});
+      }catch{
+        if(cast!==p.cast)return;
+        p.noCast=true;endCast(p);return shot(p);
+      }
+    }
+    const cast=p.cast;
+    if(!cast)return;
+    clearTimeout(cast.timer);
+    cast.timer=setTimeout(()=>endCast(p),800);
+    if(!cast.image)await new Promise(resolve=>{
+      const timer=setTimeout(resolve,70);
+      cast.ready=()=>{clearTimeout(timer);resolve();};
+    });
+    if(p.cast!==cast)return;
+    const image=cast.image;
+    cast.ready=cast.image=null;
+    return image||shot(p);
   }
   async function shot(p,format="jpeg"){
     if(!p.frameRequest){
@@ -311,38 +385,38 @@ function create(options) {
     const instance=await ensure();
     const {cookies}=await instance.send("Storage.getCookies");
     const key=c=>JSON.stringify([c.domain,c.path,c.name,c.partitionKey||null]);
-    const preference=c=>!c.httpOnly&&!c.partitionKey&&
-      /^(?:ui[-_])?(?:theme|color[-_]?scheme|dark[-_]?mode|lang(?:uage)?|locale|appearance|contrast|timezone|font[-_]?size|density|layout|currency)$/i.test(c.name)&&
-      /^[\w.\-+/: ]{0,48}$/.test(c.value);
     if(a.action!=="cookies"){
       const c=cookies.find(row=>key(row)===a.key);
       if(!c||c.partitionKeyOpaque)throw Error("Site data changed");
+      if(a.action==="cookieDetail")return {value:c.value};
+      if(a.previous!==c.value)throw Error("Site data changed");
       const fields={name:c.name,domain:c.domain,path:c.path,partitionKey:c.partitionKey};
-      if(a.action==="removeCookie"){
-        const tab=pages.values().next().value;
-        if(tab)await send(tab,"Network.deleteCookies",fields);
-        else await instance.send("Storage.setCookies",{cookies:[{...fields,value:"",expires:1,secure:c.secure}]});
-      }
+      const remove=a.action==="removeCookie";
+      if(remove&&pages.size)await send(pages.values().next().value,"Network.deleteCookies",fields);
       else{
-        if(!preference(c)||typeof a.value!=="string"||!preference({...c,value:a.value}))throw Error("Invalid preference");
-        const item={...fields,secure:c.secure,sameSite:c.sameSite,priority:c.priority,
-          value:a.value,expires:c.session?undefined:c.expires};
+        if(!remove&&(typeof a.value!=="string"||/[;\r\n\0]/.test(a.value)))throw Error("Invalid cookie value");
+        const item={...fields,secure:c.secure,httpOnly:c.httpOnly,sameSite:c.sameSite,priority:c.priority,
+          sourcePort:c.sourcePort,sourceScheme:c.sourceScheme,value:remove?"":a.value,
+          expires:remove?1:c.session?undefined:c.expires};
         if(!c.domain.startsWith(".")){
           delete item.domain;
-          item.url=(c.secure?"https":"http")+"://"+c.domain+"/";
+          item.url=(c.secure?"https":"http")+"://"+c.domain+c.path;
         }
         await instance.send("Storage.setCookies",{cookies:[item]});
       }
-      return siteCookies({action:"cookies"});
+      const stored=(await instance.send("Storage.getCookies")).cookies.find(row=>key(row)===a.key);
+      if(remove?!!stored:!stored||stored.value!==a.value||stored.httpOnly!==c.httpOnly||
+        stored.secure!==c.secure||stored.session!==c.session)throw Error("Cookie verification failed");
+      return {ok:true};
     }
     return {cookies:cookies.map(c=>({key:key(c),domain:c.domain,path:c.path,name:c.name,expires:c.expires,
       secure:c.secure,httpOnly:c.httpOnly,sameSite:c.sameSite,partition:c.partitionKey?.topLevelSite,
-      ...(preference(c)?{value:c.value}:{})}))};
+      editable:!c.partitionKeyOpaque}))};
   }
   async function ui(a) {
     const op=a.action;
     if(op==="list")return {tabs:list()};
-    if(["cookies","removeCookie","editCookie"].includes(op))return siteCookies(a);
+    if(op==="cookies")return siteCookies(a);
     if(op==="forgetSite"){
       const origin=originOf(urlFor(a.url));
       if(!/^https?:/.test(origin))throw Error("Invalid site");
@@ -358,7 +432,10 @@ function create(options) {
     const p=op==="take"?pages.get(a.tab):page(a);
     if(!p)throw Error("Tab unavailable");
     if(op==="frame"){
-      const image=await shot(p,a.sharp?"png":"jpeg");
+      const layout=p.layout;
+      if(!a.motion)endCast(p);
+      const image=await (a.motion?motion(p):shot(p,a.sharp?"png":"jpeg"));
+      if(layout!==p.layout||!image)return {tabs:list()};
       if(page(a)!==p)throw Error("Page changed");
       return {image,mime:image.startsWith("iVBOR")?"image/png":"image/jpeg",tabs:list()};
     }
@@ -366,6 +443,7 @@ function create(options) {
       await share(p,a);
     }else if(op==="device"||op==="resize"){
       await device(p,op==="resize"?{width:a.width,height:a.height,dpr:a.dpr}:a,op==="device");
+      if(op==="resize")return {tabs:list(),focusRect:p.focusRect};
       if(op==="device"&&p.url!=="about:blank")await send(p,"Page.reload",{ignoreCache:true});
     }else if(op==="revoke"){
       if(a.key) {
@@ -389,9 +467,9 @@ function create(options) {
       if(op==="pick")return {element,tab:p.tab,version:p.version};
       if(op==="click"){
         await new Promise(resolve=>setTimeout(resolve,45));
-        page(a);
-        const editable=await js(p,'(()=>{const e=document.activeElement;return !e?.disabled&&!e?.readOnly&&(e?.isContentEditable||e?.matches("textarea,input:not([type=submit],[type=button],[type=checkbox],[type=radio],[type=file],[type=hidden])"))})()');
-        return {editable,tabs:list()};
+        if(p.version!==a.version)return {editable:false,tabs:list()};
+        const editable=await js(p,'(()=>{const e=document.activeElement;return !e?.disabled&&!e?.readOnly&&(e?.isContentEditable||e?.matches("textarea,input:not([type=submit],[type=button],[type=checkbox],[type=radio],[type=file],[type=hidden])"))})()').catch(()=>false);
+        return {editable:editable&&p.version===a.version,tabs:list()};
       }
     }
     return {tabs:list()};
@@ -441,6 +519,9 @@ function create(options) {
     return {submitted:true,tab:p.tab};
     }finally{if(p.active===activity)p.active=null;}
   }
-  return {tools,ui,call,stop,version:"2.4.0"};
+  return {tools,ui,call,stop,version:"2.5.0",localCookie(a){
+    if(!["cookieDetail","removeCookie","editCookie"].includes(a.action))throw Error("Invalid operation");
+    return siteCookies(a);
+  }};
 }
 module.exports={create,tools,urlFor};

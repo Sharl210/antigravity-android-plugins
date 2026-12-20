@@ -133,9 +133,9 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
 test("profile keeps site login across restart and editable touch focuses input",{timeout:105000},async t=>{
   const dir=fs.mkdtempSync(path.join(require("node:os").tmpdir(),"ce-profile-"));
   const server=http.createServer((req,res)=>{
-    if(req.url==="/set")res.setHeader("Set-Cookie",["fixture=yes; Max-Age=3600; HttpOnly; Path=/","theme=light; Path=/"]);
+    if(req.url==="/set")res.setHeader("Set-Cookie",["fixture=yes; Max-Age=3600; HttpOnly; Path=/","theme=light; Path=/","sidebarView=; Path=/","sidebarView=inner; Path=/child"]);
     res.setHeader("Content-Type","text/html");
-    res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><input style="height:100px"><script>'+
+    res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><input style="height:100px"><br><textarea style="height:80px"></textarea><br><button onclick="location.hash=1" style="height:50px;width:120px"><span>Go</span></button><script>'+
       (req.url==="/set"?'localStorage.demo=1;':'')+
       'document.title=localStorage.demo+"-'+(req.headers.cookie?.includes("fixture=yes")?"yes":"no")+'"</script>');
   });
@@ -154,12 +154,38 @@ test("profile keeps site login across restart and editable touch focuses input",
     if(route==="/set"){
       const {cookies}=await b.ui({action:"cookies"});
       const pref=cookies.find(c=>c.name==="theme"),session=cookies.find(c=>c.name==="fixture");
-      assert.equal(pref.value,"light");assert.equal(session.value,undefined);
-      const changed=await b.ui({action:"editCookie",key:pref.key,value:"dark"});
-      assert.equal(changed.cookies.find(c=>c.name==="theme").value,"dark");
-      await assert.rejects(b.ui({action:"editCookie",key:session.key,value:"dark"}));
-      const removed=await b.ui({action:"removeCookie",key:pref.key});
-      assert(!removed.cookies.some(c=>c.name==="theme"));
+      assert(cookies.every(c=>!("value" in c)));
+      const get=async c=>(await b.localCookie({action:"cookieDetail",key:c.key})).value;
+      const put=async(c,value)=>b.localCookie({action:"editCookie",key:c.key,previous:await get(c),value});
+      assert.equal(await get(pref),"light");
+      await put(pref,"dark");
+      assert.equal(await get(pref),"dark");
+      await assert.rejects(b.ui({action:"cookieDetail",key:session.key}));
+      await put(session,"updated");
+      assert.equal(await get(session),"updated");
+      await put(session,"yes");
+      const empty=cookies.find(c=>c.name==="sidebarView"&&c.path==="/");
+      assert.equal(await get(empty),"");
+      await put(empty,"x".repeat(1400));
+      assert.equal((await get(empty)).length,1400);
+      assert.equal(await get(cookies.find(c=>c.path==="/child")),"inner");
+      await assert.rejects(b.localCookie({action:"editCookie",key:empty.key,previous:"",value:"old"}));
+      await b.localCookie({action:"removeCookie",key:pref.key,previous:"dark"});
+      assert(!(await b.ui({action:"cookies"})).cookies.some(c=>c.name==="theme"));
+      const target={tab,version:p.version};
+      const selected=await b.ui({action:"pick",...target,x:32,y:40});
+      assert.equal(selected.element.tag,"input");
+      assert(selected.element.height>=100);
+      const multi=await b.ui({action:"pick",...target,x:32,y:140});
+      assert.equal(multi.element.tag,"textarea");
+      assert.notEqual(multi.element.ref,selected.element.ref);
+      const button=await b.ui({action:"pick",...target,x:68,y:214});
+      assert.equal(button.element.tag,"button");
+      await b.ui({action:"click",...target,x:68,y:214});
+      const same=(await b.ui({action:"list"})).tabs[0];
+      assert(same.url.endsWith("#1"));assert.equal(same.version,p.version);
+      const motion=await b.ui({action:"frame",...target,motion:true});
+      assert(motion.image&&motion.mime==="image/jpeg");
     }
     assert.equal((await b.ui({action:"click",tab,version:p.version,x:32,y:40})).editable,true);
     await b.stop();
