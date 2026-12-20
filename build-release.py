@@ -38,7 +38,7 @@ def publish(name, data, origin):
     plugins.append(dict(id=name, version=version, license=meta["license"], source=origin,
                         minAppVersion="26.51215.12", archiveUrl=base + output.name,
                         sha256=hashlib.sha256(output.read_bytes()).hexdigest(),
-                        modules={k: hashlib.sha256(v).hexdigest() for k, v in data.items() if k.endswith(".cjs")}))
+                        modules={k: hashlib.sha256(v).hexdigest() for k, v in sorted(data.items()) if k.endswith(".cjs")}))
 
 
 publish(source.name, {file.relative_to(source).as_posix(): file.read_bytes()
