@@ -61,6 +61,10 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
   const coords={...ref,x:48,y:44};
   const frame=await b.ui({action:"frame",...ref});
   assert(Buffer.from(frame.image,"base64").length>1500);
+  await b.ui({action:"resize",...ref,width:440,height:820,dpr:2});
+  const sharp=await b.ui({action:"frame",sharp:true,...ref});
+  assert.equal(sharp.mime,"image/png");
+  assert.equal(Buffer.from(sharp.image,"base64").readUInt32BE(16),880);
   assert.deepEqual((await call("tabs")).tabs,[]);
   const picked=await b.ui({action:"pick",...coords});
   assert.equal(picked.element.text,"Select");
@@ -86,6 +90,15 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
   assert.match((await call("snapshot",ref,peer)).content.text,/123/);
   await b.ui({action:"take",...ref});
   await assert.rejects(call("click",coords));
+  assert.equal((await get(first)).paused,"A");
+  await b.ui({action:"resume",...ref});
+  assert.equal((await call("tabs")).tabs[0].write,true);
+  assert.equal((await call("tabs",{},peer)).tabs[0].write,false);
+  await b.ui({action:"take",...ref});
+  await b.ui({action:"revoke",key:"A",...ref});
+  await assert.rejects(b.ui({action:"resume",...ref}));
+  await b.ui({action:"share",...ref,recipient:a,write:true,debug:true});
+  await b.ui({action:"take",...ref});
   await b.ui({action:"reload",...ref});
   const newer=await waitFor(first,s=>s?.version!==page.version);
   await assert.rejects(call("snapshot",ref));
@@ -120,11 +133,11 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
 test("profile keeps site login across restart and editable touch focuses input",{timeout:105000},async t=>{
   const dir=fs.mkdtempSync(path.join(require("node:os").tmpdir(),"ce-profile-"));
   const server=http.createServer((req,res)=>{
-    if(req.url==="/set")res.setHeader("Set-Cookie","fixture=yes; Max-Age=3600; HttpOnly; Path=/");
+    if(req.url==="/set")res.setHeader("Set-Cookie",["fixture=yes; Max-Age=3600; HttpOnly; Path=/","theme=light; Path=/"]);
     res.setHeader("Content-Type","text/html");
     res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><input style="height:100px"><script>'+
       (req.url==="/set"?'localStorage.demo=1;':'')+
-      'document.title=localStorage.demo+"-'+(req.headers.cookie==="fixture=yes"?"yes":"no")+'"</script>');
+      'document.title=localStorage.demo+"-'+(req.headers.cookie?.includes("fixture=yes")?"yes":"no")+'"</script>');
   });
   server.listen(0,"127.0.0.1");await once(server,"listening");
   const b=create({chrome:process.env.CHROME,temporary:dir,profile:()=>path.join(dir,"user")});
@@ -138,6 +151,16 @@ test("profile keeps site login across restart and editable touch focuses input",
       await new Promise(r=>setTimeout(r,60));
     }
     assert.equal(p.title,route==="/set"?"1-no":"1-yes");
+    if(route==="/set"){
+      const {cookies}=await b.ui({action:"cookies"});
+      const pref=cookies.find(c=>c.name==="theme"),session=cookies.find(c=>c.name==="fixture");
+      assert.equal(pref.value,"light");assert.equal(session.value,undefined);
+      const changed=await b.ui({action:"editCookie",key:pref.key,value:"dark"});
+      assert.equal(changed.cookies.find(c=>c.name==="theme").value,"dark");
+      await assert.rejects(b.ui({action:"editCookie",key:session.key,value:"dark"}));
+      const removed=await b.ui({action:"removeCookie",key:pref.key});
+      assert(!removed.cookies.some(c=>c.name==="theme"));
+    }
     assert.equal((await b.ui({action:"click",tab,version:p.version,x:32,y:40})).editable,true);
     await b.stop();
   }

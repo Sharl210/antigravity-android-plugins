@@ -42,7 +42,7 @@ function create(options) {
   function revoke(p){
     p.generation++;
     p.writers=null;
-    p.grants.clear();p.active=null;p.last=null;
+    p.paused=null;p.grants.clear();p.active=null;p.last=null;
     p.log=[];
     p.marker=null;
   }
@@ -144,7 +144,11 @@ function create(options) {
       await send(p,"Emulation.setUserAgentOverride",{userAgent,platform:mobile?"Linux armv8l":"Win32",userAgentMetadata});
       await send(p,"Emulation.setTouchEmulationEnabled",{enabled:mobile});
     }
-    await send(p,"Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile});
+    // Keep input coordinates in CSS pixels. Bound the decoded backing store per visible page.
+    const ratio=Number(a.dpr)||p.dpr||1;
+    const density=Math.max(1,Math.min(ratio*(a.width||p.viewWidth||width)/width,Math.sqrt(4608000/(width*height))));
+    await send(p,"Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:density,mobile});
+    p.dpr=ratio;p.density=density;
     Object.assign(p,{width,height,mobile,mode,custom:ua,viewWidth:a.width||p.viewWidth,viewHeight:a.height||p.viewHeight});
     if(!reset)await js(p,'document.activeElement?.matches("input,textarea,[contenteditable]")&&document.activeElement.scrollIntoView({block:"nearest"})').catch(()=>{});
   }
@@ -154,6 +158,7 @@ function create(options) {
     const key=a.all?"all":a.project?"project:"+workspace:threadId;
     p.generation++;
     p.grants.set(key,{key,threadId,owner,workspace,label,all:!!a.all,project:!!a.project,debug:!!a.debug});
+    if(a.write||p.paused===key)p.paused=null;
     if(a.write)p.writers=key;
     else if(p.writers===key)p.writers=null;
     if(a.debug){await send(p,"Runtime.enable");await send(p,"Performance.enable");}
@@ -189,8 +194,9 @@ function create(options) {
   function info(p,local=false){
     const base={tab:p.tab,version:p.version,title:p.title,url:local?p.url:publicAddress(p.url),width:p.width,height:p.height};
     return local?{...base,mode:p.mode,ua:p.custom,marker:p.marker,last:p.last,dialog:p.dialog,pending:p.pending,
-      active:p.active,writer:p.writers,grants:[...p.grants.values()].map(({key,debug,project,threadId,all,label})=>({key,debug,project,threadId,all,label,write:p.writers===key}))}:base;
+      active:p.active,writer:p.writers,paused:p.paused,dpr:p.dpr,density:p.density,grants:[...p.grants.values()].map(({key,debug,project,threadId,all,label})=>({key,debug,project,threadId,all,label,write:p.writers===key}))}:base;
   }
+  const list=()=>Array.from(pages.values(),p=>info(p,true));
   function page(args) {
     const p=pages.get(args.tab);
     if(!p)throw Error("Tab unavailable");
@@ -198,6 +204,7 @@ function create(options) {
     return p;
   }
   function take(p){
+    if(p.writers)p.paused=p.writers;
     p.generation++;
     p.writers=null;
     p.active=null;
@@ -288,15 +295,54 @@ function create(options) {
     }
     throw Error("Unknown browser action");
   }
-  async function shot(p){
-    if(!p.frameRequest) p.frameRequest=send(p,"Page.bringToFront").then(()=>send(p,"Page.captureScreenshot",{format:"jpeg",quality:76,fromSurface:true,captureBeyondViewport:false}))
-      .then(v=>v.data).finally(()=>{p.frameRequest=null;});
+  async function shot(p,format="jpeg"){
+    if(!p.frameRequest){
+      const capture=async()=>{
+        await send(p,"Page.bringToFront");
+        const params={format,fromSurface:true,captureBeyondViewport:false};
+        if(format==="jpeg")Object.assign(params,{quality:91,optimizeForSpeed:true});
+        return (await send(p,"Page.captureScreenshot",params)).data;
+      };
+      p.frameRequest=capture().finally(()=>{p.frameRequest=null;});
+    }
     return p.frameRequest;
   }
-  const list=()=>[...pages.values()].map(p=>info(p,true));
+  async function siteCookies(a){
+    const instance=await ensure();
+    const {cookies}=await instance.send("Storage.getCookies");
+    const key=c=>JSON.stringify([c.domain,c.path,c.name,c.partitionKey||null]);
+    const preference=c=>!c.httpOnly&&!c.partitionKey&&
+      /^(?:ui[-_])?(?:theme|color[-_]?scheme|dark[-_]?mode|lang(?:uage)?|locale|appearance|contrast|timezone|font[-_]?size|density|layout|currency)$/i.test(c.name)&&
+      /^[\w.\-+/: ]{0,48}$/.test(c.value);
+    if(a.action!=="cookies"){
+      const c=cookies.find(row=>key(row)===a.key);
+      if(!c||c.partitionKeyOpaque)throw Error("Site data changed");
+      const fields={name:c.name,domain:c.domain,path:c.path,partitionKey:c.partitionKey};
+      if(a.action==="removeCookie"){
+        const tab=pages.values().next().value;
+        if(tab)await send(tab,"Network.deleteCookies",fields);
+        else await instance.send("Storage.setCookies",{cookies:[{...fields,value:"",expires:1,secure:c.secure}]});
+      }
+      else{
+        if(!preference(c)||typeof a.value!=="string"||!preference({...c,value:a.value}))throw Error("Invalid preference");
+        const item={...fields,secure:c.secure,sameSite:c.sameSite,priority:c.priority,
+          value:a.value,expires:c.session?undefined:c.expires};
+        if(!c.domain.startsWith(".")){
+          delete item.domain;
+          item.url=(c.secure?"https":"http")+"://"+c.domain+"/";
+        }
+        await instance.send("Storage.setCookies",{cookies:[item]});
+      }
+      return siteCookies({action:"cookies"});
+    }
+    return {cookies:cookies.map(c=>({key:key(c),domain:c.domain,path:c.path,name:c.name,expires:c.expires,
+      secure:c.secure,httpOnly:c.httpOnly,sameSite:c.sameSite,partition:c.partitionKey?.topLevelSite,
+      ...(preference(c)?{value:c.value}:{})}))};
+  }
   async function ui(a) {
     const op=a.action;
     if(op==="list")return {tabs:list()};
+    if(["cookies","removeCookie","editCookie"].includes(op))return siteCookies(a);
     if(op==="forgetSite"){
       const origin=originOf(urlFor(a.url));
       if(!/^https?:/.test(origin))throw Error("Invalid site");
@@ -312,21 +358,25 @@ function create(options) {
     const p=op==="take"?pages.get(a.tab):page(a);
     if(!p)throw Error("Tab unavailable");
     if(op==="frame"){
-      const image=await shot(p);
+      const image=await shot(p,a.sharp?"png":"jpeg");
       if(page(a)!==p)throw Error("Page changed");
-      return {image,tabs:list()};
+      return {image,mime:image.startsWith("iVBOR")?"image/png":"image/jpeg",tabs:list()};
     }
     if(op==="share"){
       await share(p,a);
     }else if(op==="device"||op==="resize"){
-      await device(p,op==="resize"?{width:a.width,height:a.height}:a,op==="device");
+      await device(p,op==="resize"?{width:a.width,height:a.height,dpr:a.dpr}:a,op==="device");
       if(op==="device"&&p.url!=="about:blank")await send(p,"Page.reload",{ignoreCache:true});
     }else if(op==="revoke"){
       if(a.key) {
         const value=p.grants.get(a.key);
         if(p.writers===value?.key)take(p);
+        if(p.paused===a.key)p.paused=null;
         p.grants.delete(a.key);p.generation++;
       }else revoke(p);
+    }else if(op==="resume"){
+      if(!p.paused||p.writers||!p.grants.has(p.paused))throw Error("No paused writer");
+      p.writers=p.paused;p.paused=null;p.generation++;
     }else if(op==="take")take(p);
     else if(op==="close"){
       revoke(p);
@@ -378,7 +428,7 @@ function create(options) {
     if(op==="screenshot"){
       const data=await shot(p);
       guard();
-      return {content:[{type:"image",data,mimeType:"image/jpeg"}]};
+      return {content:[{type:"image",data,mimeType:data.startsWith("iVBOR")?"image/png":"image/jpeg"}]};
     }
     if(op==="snapshot"||op==="debug"){
       const content=await js(p,'({text:document.body?.innerText,controls:Array.from(document.querySelectorAll("a,button,select,[role],input")).map(e=>{const r=e.getBoundingClientRect();return {tag:e.tagName,role:e.getAttribute("role"),name:e.getAttribute("aria-label")||e.innerText,x:r.x+r.width/2,y:r.y+r.height/2,visible:r.width>0&&r.height>0&&r.bottom>0&&r.top<innerHeight}}).filter(e=>e.visible)})');
@@ -391,6 +441,6 @@ function create(options) {
     return {submitted:true,tab:p.tab};
     }finally{if(p.active===activity)p.active=null;}
   }
-  return {tools,ui,call,stop,version:"2.3.0"};
+  return {tools,ui,call,stop,version:"2.4.0"};
 }
 module.exports={create,tools,urlFor};
