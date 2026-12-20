@@ -5,9 +5,13 @@ const fs=require("node:fs");
 const path=require("node:path");
 
 // Chromium's --remote-debugging-pipe reads fd 3 and writes fd 4. Messages are NUL terminated.
-function launch({chrome,temporary,observe=()=>{},event,exit}) {
+function launch({chrome,temporary,profile:stored,observe=()=>{},event,exit}) {
   fs.mkdirSync(temporary,{recursive:true,mode:0o700});
-  const profile=fs.mkdtempSync(path.join(temporary,"temporary-"));
+  if(stored){
+    fs.mkdirSync(stored,{recursive:true,mode:0o700});
+    if(fs.realpathSync(stored)!==path.resolve(stored))throw Error("Invalid profile directory");
+  }
+  const profile=stored||fs.mkdtempSync(path.join(temporary,"temporary-"));
   const child=spawn(chrome,["--headless=new","--no-first-run","--no-default-browser-check",
     "--disable-background-networking","--disable-sync","--disable-extensions","--disable-component-update",
     "--disable-save-password-bubble","--no-startup-window","--remote-debugging-pipe","--user-data-dir="+profile,
@@ -26,6 +30,7 @@ function launch({chrome,temporary,observe=()=>{},event,exit}) {
   const exited = new Promise(resolve=>{resolveExit=resolve;});
   function cleanup(){
     lost();
+    if(stored)return resolveExit();
     fs.rm(profile,{recursive:true,force:true,maxRetries:8},resolveExit);
   }
   child.on("error",cleanup);

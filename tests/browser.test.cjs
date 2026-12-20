@@ -64,8 +64,17 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:45000
   assert.deepEqual((await call("tabs")).tabs,[]);
   const picked=await b.ui({action:"pick",...coords});
   assert.equal(picked.element.text,"Select");
+  assert.match(picked.element.selector,/button:nth-child/);
   await b.ui({action:"share",...ref,recipient:a,write:true,debug:true});
   assert.equal((await call("tabs")).tabs.length,1);
+  assert.equal((await call("element",{...ref,ref:picked.element.ref})).element.text,"Select");
+  await assert.rejects(call("element",{...ref,ref:"wrong"}));
+  assert.equal((await call("tabs",{},{...peer,parents:["A"]})).tabs[0].write,true);
+  await b.ui({action:"share",...ref,recipient:a,all:true,write:true});
+  assert.equal((await call("tabs",{},{...peer,workspace:"other"})).tabs[0].write,true);
+  assert.equal((await call("tabs",{},{...peer,owner:"unknown"})).tabs.length,0);
+  await b.ui({action:"revoke",...ref,key:"all"});
+  await b.ui({action:"share",...ref,recipient:a,write:true,debug:true});
   assert.equal((await call("tabs",{},peer)).tabs.length,0);
   await assert.rejects(call("click",coords,peer));
   assert((await call("debug",ref)).diagnostics.metrics.length);
@@ -93,4 +102,30 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:45000
   await b.ui({action:"navigate",tab:second,version:last.version,url:"about:blank"});
   await waitFor(second,s=>s?.url==="about:blank"&&s?.version!==last.version);
   assert.deepEqual((await call("tabs")).tabs,[]);
+});
+
+test("profile keeps site login across restart and editable touch focuses input",{timeout:45000},async t=>{
+  const dir=fs.mkdtempSync(path.join(require("node:os").tmpdir(),"ce-profile-"));
+  const server=http.createServer((req,res)=>{
+    if(req.url==="/set")res.setHeader("Set-Cookie","fixture=yes; Max-Age=3600; HttpOnly; Path=/");
+    res.setHeader("Content-Type","text/html");
+    res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><input style="height:100px"><script>'+
+      (req.url==="/set"?'localStorage.demo=1;':'')+
+      'document.title=localStorage.demo+"-'+(req.headers.cookie==="fixture=yes"?"yes":"no")+'"</script>');
+  });
+  server.listen(0,"127.0.0.1");await once(server,"listening");
+  const b=create({chrome:process.env.CHROME,temporary:dir,profile:()=>path.join(dir,"user")});
+  t.after(async()=>{await b.stop();server.closeAllConnections();server.close();fs.rmSync(dir,{recursive:true,maxRetries:8});});
+  for(const route of ["/set","/check"]){
+    const {tab}=await b.ui({action:"open",url:"http://127.0.0.1:"+server.address().port+route});
+    let p;
+    for(let n=0;n<100;n++){
+      p=(await b.ui({action:"list"})).tabs[0];
+      if(p?.title?.startsWith("1-"))break;
+      await new Promise(r=>setTimeout(r,60));
+    }
+    assert.equal(p.title,route==="/set"?"1-no":"1-yes");
+    assert.equal((await b.ui({action:"click",tab,version:p.version,x:32,y:40})).editable,true);
+    await b.stop();
+  }
 });

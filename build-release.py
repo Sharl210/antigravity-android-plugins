@@ -6,7 +6,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_STORED
 root = Path(__file__).resolve().parent
 dest = root / "dist"
 dest.mkdir(exist_ok=True)
-tag = "plugins-v2.1.0"
+tag = "plugins-v2.2.0"
 base = "https://github.com/Sharl210/antigravity-android-plugins/releases/download/" + tag + "/"
 plugins = []
 source = root / "src/chrome-devtools-plugin"
@@ -36,7 +36,7 @@ def publish(name, data, origin):
     with ZipFile(output) as archive:
         assert archive.testzip() is None
     plugins.append(dict(id=name, version=version, license=meta["license"], source=origin,
-                        minAppVersion="26.51215.12", archiveUrl=base + output.name,
+                        minAppVersion=meta.get("minAppVersion","26.51215.12"), archiveUrl=base + output.name,
                         sha256=hashlib.sha256(output.read_bytes()).hexdigest(),
                         modules={k: hashlib.sha256(v).hexdigest() for k, v in sorted(data.items()) if k.endswith(".cjs")}))
 
@@ -50,6 +50,6 @@ for plugin in ["github", "android-cli-plugin"]:
 catalog = json.dumps(dict(schema=1, tag=tag, plugins=plugins), indent=2)
 (dest / "catalog.json").write_bytes((catalog + "\n").encode())
 hashes = "".join(f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.name}\n"
-                 for file in sorted(dest.iterdir()) if file.suffix in (".json", ".zip"))
+                 for file in sorted(dest.iterdir()) if file.name in {"catalog.json", *(entry["archiveUrl"].split("/")[-1] for entry in plugins)})
 (dest / "SHA256SUMS").write_bytes(hashes.encode())
 print(hashes)
