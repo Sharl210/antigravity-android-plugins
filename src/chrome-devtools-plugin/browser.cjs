@@ -42,7 +42,7 @@ function create(options) {
   const takeover=()=>({status:"user_takeover",executed:false,message:"用户正在接手中",retryable:false});
   const control=p=>p.paused?"user":p.writers&&p.ai?"ai":"manual";
   function claim(p){
-    if(!p.ai){p.ai=true;p.generation++;}
+    if(!p.ai){cancelDrag(p);p.ai=true;p.generation++;}
   }
   function revoke(p){
     p.ai=false;
@@ -53,7 +53,7 @@ function create(options) {
     p.marker=null;
   }
   function change(p,url,navigation) {
-    if(navigation)endCast(p);
+    if(navigation){cancelDrag(p);endCast(p);}
     if(url && originOf(url)!==originOf(p.url)){p.marker=null;p.log=[];p.picked=null;}
     if(navigation){p.version=randomUUID();p.picked=null;p.log=[];p.marker=null;}
     if(url&&!url.startsWith("chrome-error:"))p.url=url;
@@ -61,6 +61,7 @@ function create(options) {
   }
   function remove(p) {
     if(!p)return;
+    cancelDrag(p);
     endCast(p);
     pages.delete(p.tab);
     sessions.delete(p.session);
@@ -72,6 +73,14 @@ function create(options) {
     if(![...p.grants.values()].some(g=>g.debug))return;
     p.log.push(row);
     if(p.log.length>100)p.log.shift();
+  }
+  function historyState(p){
+    const ticket=p.historyTicket={};
+    void send(p,"Page.getNavigationHistory").then(({currentIndex,entries})=>{
+      if(ticket!==p.historyTicket)return;
+      p.canBack=currentIndex>0;
+      p.canForward=currentIndex+1<entries.length;
+    }).catch(()=>{});
   }
   function event({method,params,sessionId}) {
     if(method==="Target.targetDestroyed")return remove(targets.get(params.targetId));
@@ -92,6 +101,7 @@ function create(options) {
       void send(p,"Page.screencastFrameAck",{sessionId:params.sessionId}).catch(()=>{});
       return;
     }
+    if((method==="Page.frameStoppedLoading"||method==="Page.navigatedWithinDocument")&&params.frameId===p.frame)historyState(p);
     if(params.frameId===p.frame){
       if(method==="Page.frameStartedLoading"){p.loading=true;p.failed=false;}
       if(method==="Page.frameStoppedLoading")p.loading=false;
@@ -99,6 +109,7 @@ function create(options) {
     if(method==="Page.frameNavigated"&&!params.frame.parentId) {
       change(p,params.frame.url,true);
       p.frame=params.frame.id;
+      historyState(p);
       p.failed=!!params.frame.unreachableUrl;
       if(p.failed)p.url=params.frame.unreachableUrl;
     }
@@ -174,6 +185,7 @@ function create(options) {
     // Keep input coordinates in CSS pixels. Bound the decoded backing store per visible page.
     const ratio=Number(a.dpr)||p.dpr||1;
     const density=Math.max(1,Math.min(ratio*(a.width||p.viewWidth||width)/width,Math.sqrt(4608000/(width*height))));
+    cancelDrag(p);
     endCast(p);
     p.noCast=false;p.direct=null;
     p.layout=(p.layout||0)+1;
@@ -224,6 +236,7 @@ function create(options) {
       await send(p,"Network.setBlockedURLs",{urls:["file:*","chrome:*","devtools:*","filesystem:*","chrome-extension:*"]});
       const frame=(await send(p,"Page.getFrameTree")).frameTree.frame;
       p.frame=frame.id;
+      historyState(p);
       if(settings.recipient)await share(p,settings);
       p.ai=!!(settings.agentCreated&&p.writers);
       if(address!=="about:blank"){
@@ -239,7 +252,7 @@ function create(options) {
   }
   function info(p,local=false){
     const base={tab:p.tab,version:p.version,control:control(p),title:p.title,url:local?p.url:publicAddress(p.url),width:p.width,height:p.height};
-    return local?{...base,controlRevision:p.generation,loading:!!p.loading,failed:!!p.failed,retry:p.retry,layout:p.layout,mode:p.mode,ua:p.custom,marker:p.marker,last:p.last,dialog:p.dialog,pending:p.pending,
+    return local?{...base,canBack:!!p.canBack,canForward:!!p.canForward,controlRevision:p.generation,loading:!!p.loading,failed:!!p.failed,retry:p.retry,layout:p.layout,mode:p.mode,ua:p.custom,marker:p.marker,last:p.last,dialog:p.dialog,pending:p.pending,
       active:p.active,writer:p.writers,paused:p.paused,dpr:p.dpr,density:p.density,grants:[...p.grants.values()].map(({key,debug,project,threadId,all,label})=>({key,debug,project,threadId,all,label,write:p.writers===key}))}:base;
   }
   const list=()=>Array.from(pages.values(),p=>info(p,true));
@@ -329,6 +342,85 @@ function create(options) {
       hit:point?.closest("button,a,input,label,[role]")?.getAttribute("aria-pressed"),
       checked:e?.checked,offsets};
   }
+  function scrollOffsets(x,y){
+    const offsets=[];
+    for(let n=document.elementFromPoint(x,y);n;n=n.parentElement||n.getRootNode()?.host){
+      if(n===document.scrollingElement)continue;
+      const dx=n.scrollWidth-n.clientWidth,dy=n.scrollHeight-n.clientHeight;
+      if(dx<=0&&dy<=0)continue;
+      const style=getComputedStyle(n),scrollable=/auto|scroll|overlay/;
+      if(dx>0&&scrollable.test(style.overflowX)||dy>0&&scrollable.test(style.overflowY))
+        offsets.push([n.scrollLeft,n.scrollTop,dx,dy]);
+    }
+    const root=document.scrollingElement;
+    offsets.push([scrollX,scrollY,root.scrollWidth-innerWidth,root.scrollHeight-innerHeight]);
+    return offsets;
+  }
+  function cancelDrag(p){
+    const g=p.drag;
+    if(!g)return;
+    p.drag=null;
+    clearTimeout(g.timer);
+    if(g.down&&browser&&pages.get(p.tab)===p)
+      void send(p,"Input.dispatchTouchEvent",{type:"touchCancel",touchPoints:[]}).catch(()=>{});
+  }
+  async function drag(p,a,guard){
+    const id=a.gesture,dx=a.horizontal||0,dy=a.delta;
+    if(!Number.isSafeInteger(id)||!Number.isFinite(dx)||!Number.isFinite(dy))throw Error("Invalid gesture");
+    const x=coord(a.x,p.width),y=coord(a.y,p.height);
+    const sample=()=>deadline(js(p,"("+String(scrollOffsets)+")("+x+","+y+")"),500);
+    if(p.drag&&p.drag.id!==id)cancelDrag(p);
+    const g=p.drag||={id,x,y,dx:0,dy:0,method:p.mobile?"touch":"wheel"};
+    const check=()=>{guard();if(p.drag!==g)throw Error("Page changed");};
+    const touch=(type,points=[])=>deadline(send(p,"Input.dispatchTouchEvent",{type,touchPoints:points}),900);
+    clearTimeout(g.timer);
+    try{
+      if(!g.before){
+        g.before=await sample();
+        check();
+      }
+      g.dx+=dx;g.dy+=dy;
+      if(dx||dy){
+        if(p.mobile){
+          if(!g.down){
+            g.down=true;
+            await touch("touchStart",[{x,y}]);
+            check();
+          }
+          g.x-=dx;g.y-=dy;
+          await touch("touchMove",[{x:g.x,y:g.y}]);
+        }else await deadline(send(p,"Input.dispatchMouseEvent",{type:"mouseWheel",x,y,deltaX:dx,deltaY:dy}),900);
+        check();
+      }
+      if(a.phase!=="end"){
+        g.timer=setTimeout(()=>{if(p.drag===g)cancelDrag(p);},1800);
+        return {id,status:"pending",method:g.method};
+      }
+      if(g.down){
+        await touch(Math.hypot(g.dx,g.dy)<10?"touchCancel":"touchEnd");
+        g.down=false;check();
+      }
+      p.drag=null;
+      const vertical=Math.abs(g.dy)>=Math.abs(g.dx),axis=vertical?1:0;
+      const boundary=g.before.every(v=>(vertical?g.dy:g.dx)>0?v[axis]>=v[axis+2]-1:v[axis]<=0);
+      for(const delay of [16,48,80]){
+        await new Promise(resolve=>setTimeout(resolve,delay));
+        guard();
+        if(p.drag)break;
+        const after=await sample();
+        for(let k=1;k<=Math.min(after.length,g.before.length);k++){
+          const b=g.before.at(-k),v=after.at(-k);
+          if(v[0]!==b[0]||v[1]!==b[1])
+            return {id,status:"moved",method:g.method,target:k===1?"page":"nested",dx:v[0]-b[0],dy:v[1]-b[1]};
+        }
+        if(boundary)break;
+      }
+      return {id,status:boundary?"boundary":"unchanged",method:g.method};
+    }catch(error){
+      if(p.drag===g)cancelDrag(p);
+      throw error;
+    }
+  }
   async function confirmedAction(p,op,args,guard,ctx,begin){
     const tab=p.tab,version=p.version,url=p.url;
     const result=(status,detail)=>({tab,status,detail,submitted:status!=="not_executed",
@@ -413,14 +505,15 @@ function create(options) {
     }
     if(op==="click"||op==="pick"){
       const x=coord(a.x,p.width),y=coord(a.y,p.height);
-      p.marker={x,y,time:Date.now()};
       if(op==="pick"){
+        p.marker={x,y,time:Date.now()};
         const node=await send(p,"DOM.getNodeForLocation",{x,y});
         guard();
         p.picked={id:node.backendNodeId,frameId:node.frameId||p.frame,ref:randomUUID()};
         try{return await describe(p,p.picked);}
         catch{throw Error("Cannot locate control in frame");}
       }
+      p.marker=null;
       if(!p.mobile){
         const point={x,y,button:"left",clickCount:1};
         await deadline(send(p,"Input.dispatchMouseEvent",{type:"mousePressed",...point}),1600);
@@ -603,6 +696,7 @@ function create(options) {
       claim(p);
     }else if(alters&&control(p)==="ai")return {error:"aiControl",tabs:list()};
     else if(alters&&a.controlRevision!=null&&a.controlRevision!==p.generation)throw Error("Page changed");
+    if(op!=="scroll"&&(alters||["take","resume","share","revoke","reconnect"].includes(op)))cancelDrag(p);
     const revision=p.generation;
     const unchanged=()=>{
       if(page(a)!==p||revision!==p.generation||agent&&!agent.validate())throw Error("Page changed");
@@ -652,6 +746,10 @@ function create(options) {
     }else if(op==="dialog"){
       await send(p,"Page.handleJavaScriptDialog",{accept:!!a.accept});
     }else{
+      if(op==="scroll"&&a.gesture!=null&&!agent){
+        const scroll=await drag(p,a,unchanged);
+        return a.stream?{scroll}:{scroll,tabs:list()};
+      }
       const element=await action(p,op,a,unchanged);
       if(op==="scroll"&&a.stream)return {};
       if(op==="pick")return {element,tab:p.tab,version:p.version};

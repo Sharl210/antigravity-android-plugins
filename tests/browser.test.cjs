@@ -19,7 +19,7 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
     if(req.url==="/slow")return;
     res.setHeader("Content-Type","text/html");
     res.end('<html><head><title>demo</title><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>'+
-      (req.url==="/private"?'<input type="password"><div style="height:4000px"></div>':'<button style="width:220px;height:110px" onclick="this.innerText=123">Select</button>')+'</body></html>');
+      (req.url==="/private"?'<input type="password"><section style="overflow:auto;height:120px"><div style="height:1000px"></div></section><div style="height:4000px"></div>':'<button style="width:220px;height:110px" onclick="this.innerText=123">Select</button>')+'</body></html>');
   });
   fixture.listen(0,"127.0.0.1");
   await once(fixture,"listening");
@@ -147,6 +147,18 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
   const privatePage=await waitFor(first,s=>s?.url.endsWith("/private")&&s.version!==newer.version);
   await new Promise(resolve=>setTimeout(resolve,100));
   const login={tab:first,version:privatePage.version};
+  const slide=(y,delta,gesture)=>b.ui({...login,action:"scroll",gesture,phase:"end",x:80,y,delta,horizontal:0});
+  const edge=await slide(200,-100,1);
+  assert.equal(edge.scroll.status,"boundary");
+  const nested=await slide(110,70,2);
+  assert.equal(nested.scroll.target,"nested");
+  assert.ok(nested.scroll.dy>0);
+  const moved=await slide(320,130,3);
+  assert.ok(moved.scroll.dy>0);
+  assert.equal(moved.scroll.method,"touch");
+  assert.equal((await get(first)).canBack,true);
+  assert.equal((await get(first)).canForward,false);
+  await slide(220,-500,4);
   assert.equal((await call("tabs")).tabs[0].write,false);
   await b.ui({action:"share",recipient:a,...login,write:true});
   await b.ui({action:"click",...login,x:12,y:14});
