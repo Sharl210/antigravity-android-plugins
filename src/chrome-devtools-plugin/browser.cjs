@@ -39,7 +39,13 @@ function create(options) {
   const pages=new Map(),targets=new Map(),sessions=new Map();
   let browser,starting,sequence=0,creating=0;
   let closing=Promise.resolve();
+  const takeover=()=>({status:"user_takeover",executed:false,message:"用户正在接手中",retryable:false});
+  const control=p=>p.paused?"user":p.writers&&p.ai?"ai":"manual";
+  function claim(p){
+    if(!p.ai){p.ai=true;p.generation++;}
+  }
   function revoke(p){
+    p.ai=false;
     p.generation++;
     p.writers=null;
     p.paused=null;p.grants.clear();p.active=null;p.last=null;
@@ -80,7 +86,7 @@ function create(options) {
     if(method==="Page.screencastFrame"){
       const cast=p.cast;
       if(cast&&cast.version===p.version){
-        cast.image=params.data;
+        cast.recent=cast.image=params.data;cast.at=Date.now();
         cast.ready?.();
       }
       void send(p,"Page.screencastFrameAck",{sessionId:params.sessionId}).catch(()=>{});
@@ -189,9 +195,14 @@ function create(options) {
     const key=a.all?"all":a.project?"project:"+workspace:threadId;
     p.generation++;
     p.grants.set(key,{key,threadId,owner,workspace,label,all:!!a.all,project:!!a.project,debug:!!a.debug});
-    if(a.write||p.paused===key)p.paused=null;
-    if(a.write)p.writers=key;
-    else if(p.writers===key)p.writers=null;
+    if(a.write){
+      if(p.paused)p.paused=key;
+      else p.writers=key;
+    }else{
+      if(p.paused===key)p.paused=null;
+      if(p.writers===key)p.writers=null;
+      if(!p.writers)p.ai=false;
+    }
     if(a.debug){await send(p,"Runtime.enable");await send(p,"Performance.enable");}
   }
   async function open(url,settings) {
@@ -214,6 +225,7 @@ function create(options) {
       const frame=(await send(p,"Page.getFrameTree")).frameTree.frame;
       p.frame=frame.id;
       if(settings.recipient)await share(p,settings);
+      p.ai=!!(settings.agentCreated&&p.writers);
       if(address!=="about:blank"){
         if(settings.interactive)startVisit(p,address);
         else await action(p,"navigate",{url:address},()=>{});
@@ -226,8 +238,8 @@ function create(options) {
     }finally{creating--;if(!pages.size&&!creating)await stop();}
   }
   function info(p,local=false){
-    const base={tab:p.tab,version:p.version,title:p.title,url:local?p.url:publicAddress(p.url),width:p.width,height:p.height};
-    return local?{...base,loading:!!p.loading,failed:!!p.failed,retry:p.retry,layout:p.layout,mode:p.mode,ua:p.custom,marker:p.marker,last:p.last,dialog:p.dialog,pending:p.pending,
+    const base={tab:p.tab,version:p.version,control:control(p),title:p.title,url:local?p.url:publicAddress(p.url),width:p.width,height:p.height};
+    return local?{...base,controlRevision:p.generation,loading:!!p.loading,failed:!!p.failed,retry:p.retry,layout:p.layout,mode:p.mode,ua:p.custom,marker:p.marker,last:p.last,dialog:p.dialog,pending:p.pending,
       active:p.active,writer:p.writers,paused:p.paused,dpr:p.dpr,density:p.density,grants:[...p.grants.values()].map(({key,debug,project,threadId,all,label})=>({key,debug,project,threadId,all,label,write:p.writers===key}))}:base;
   }
   const list=()=>Array.from(pages.values(),p=>info(p,true));
@@ -238,6 +250,7 @@ function create(options) {
     return p;
   }
   function take(p){
+    p.ai=false;
     if(p.writers)p.paused=p.writers;
     p.generation++;
     p.writers=null;
@@ -249,7 +262,7 @@ function create(options) {
     const keys=[ctx.threadId,...(ctx.parents||[]),"project:"+ctx.workspace,"all"];
     const grants=keys.map(key=>p.grants.get(key)).filter(g=>g&&g.owner===ctx.owner&&(g.all||!g.project||g.workspace===ctx.workspace));
     if(!grants.length)return;
-    return {write:grants.some(g=>p.writers===g.key),debug:grants.some(g=>g.debug)};
+    return {held:grants.some(g=>p.paused===g.key),write:grants.some(g=>p.writers===g.key),debug:grants.some(g=>g.debug)};
   }
   async function describe(p,pick){
     const {object}=await send(p,"DOM.resolveNode",{backendNodeId:pick.id});
@@ -292,6 +305,80 @@ function create(options) {
     if(!Number.isFinite(n)||n<0||n>=size)throw Error("Point outside the page");
     return Math.floor(n);
   }
+  async function deadline(promise,ms){
+    let timer;
+    try{return await Promise.race([promise,new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(Error("Page did not respond")),ms);
+    })]);}finally{clearTimeout(timer);}
+  }
+  function inspectPoint(x,y){
+    let e=document.activeElement;
+    while(e?.shadowRoot?.activeElement)e=e.shadowRoot.activeElement;
+    const editable=!!e&&!e.disabled&&!e.readOnly&&(e.isContentEditable||
+      e.matches("textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio],[type=file],[type=hidden])"));
+    const point=document.elementFromPoint(x,y);
+    const offsets=[];
+    for(let n=point;n;n=n.parentElement){
+      if(n!==document.scrollingElement&&n.scrollHeight>n.clientHeight&&
+         /auto|scroll|overlay/.test(getComputedStyle(n).overflowY))offsets.push([n.scrollTop,n.scrollHeight-n.clientHeight]);
+    }
+    offsets.push([scrollY,Math.max(0,(document.scrollingElement?.scrollHeight||0)-innerHeight)]);
+    const value=editable?(e.isContentEditable?e.textContent:e.value):"";
+    return {editable,focus:e?.tagName+":"+e?.id+":"+e?.getAttribute("name")+":"+e?.tabIndex,
+      length:value?.length,start:e?.selectionStart,end:e?.selectionEnd,
+      hit:point?.closest("button,a,input,label,[role]")?.getAttribute("aria-pressed"),
+      checked:e?.checked,offsets};
+  }
+  async function confirmedAction(p,op,args,guard,ctx,begin){
+    const tab=p.tab,version=p.version,url=p.url;
+    const result=(status,detail)=>({tab,status,detail,submitted:status!=="not_executed",
+      executed:status==="confirmed"?true:status==="not_executed"?false:null,retryable:false});
+    const x=coord(args.x??p.width/2,p.width),y=coord(args.y??p.height/2,p.height);
+    const observe=()=>deadline(js(p,"("+String(inspectPoint)+")("+x+","+y+")"),1000);
+    const before=op==="navigate"?null:await observe().catch(()=>null);
+    if(!ctx.validate())throw Error("Request expired");
+    if(grant(p,ctx)?.held)return takeover();
+    if(op==="input"&&!before?.editable)return result("not_executed","Focus an editable field first");
+    if(op==="scroll"&&before?.offsets.every(([pos,max])=>args.delta>0?pos>=max-1:pos<=0))
+      return result("not_executed","Scroll boundary reached");
+    if(op==="navigate")urlFor(args.url);
+    if(op==="click"){coord(args.x,p.width);coord(args.y,p.height);}
+    if(op==="scroll"&&!Number.isFinite(args.delta)||op==="input"&&typeof args.text!=="string")throw Error("Invalid argument");
+    if(!begin())return takeover();
+    try{
+      await action(p,op,args,guard);
+    }catch(e){
+      if(!ctx.validate())throw e;
+      if(/Page did not respond|timeout|timed out|No response|Page changed|permission unavailable|navigation failed/i.test(e.message))
+        return result("unknown","Check the page before another action");
+      throw e;
+    }
+    for(const ms of [36,85,175]){
+      await new Promise(resolve=>setTimeout(resolve,ms));
+      const access=grant(p,ctx);
+      if(!access)throw Error("Tab permission unavailable");
+      if(access.held||!access.write)return result("unknown","Control changed after dispatch");
+      if(p.version!==version||p.url!==url){
+        if(p.failed)return result("unknown","Page failed to load");
+        return result("confirmed","Document or URL changed");
+      }
+      if(p.dialog)return result("confirmed","Page dialog opened");
+      if(!before)continue;
+      const after=await observe().catch(()=>null);
+      if(!after)break;
+      if(op==="input"){
+        if(after.editable&&after.focus===before.focus&&after.length!==before.length&&
+          after.length===before.length+args.text.length-((before.end||0)-(before.start||0)))
+          return result("confirmed","Editor length changed as expected");
+      }else if(op==="scroll"){
+        const delta=after.offsets.map(([v],i)=>v-before.offsets[i]?.[0]).find(d=>d*args.delta>0);
+        if(delta)return {...result("confirmed","Scroll position changed"),delta};
+      }else if(after.focus!==before.focus||after.checked!==before.checked||after.hit!==before.hit||
+          after.length!==before.length||after.start!==before.start)
+        return result("confirmed","Focus or control state changed");
+    }
+    return result("unknown","No observable change. Inspect before retrying");
+  }
   async function action(p,op,a,guard) {
     guard();
     if(op==="navigate"){
@@ -310,11 +397,11 @@ function create(options) {
     if(op==="zoom")return send(p,"Emulation.setPageScaleFactor",{pageScaleFactor:Math.max(.5,Math.min(4,a.scale))});
     if(op==="scroll"){
       if(!Number.isFinite(a.delta))throw Error("Invalid distance");
-      return send(p,"Input.dispatchMouseEvent",{type:"mouseWheel",x:a.x??p.width/2,y:a.y??p.height/2,deltaX:a.horizontal||0,deltaY:a.delta});
+      return deadline(send(p,"Input.dispatchMouseEvent",{type:"mouseWheel",x:a.x??p.width/2,y:a.y??p.height/2,deltaX:a.horizontal||0,deltaY:a.delta}),1200);
     }
     if(op==="input") {
       if(typeof a.text!=="string") throw Error("Invalid text");
-      return send(p,"Input.insertText",{text:a.text});
+      return deadline(send(p,"Input.insertText",{text:a.text}),1800);
     }
     if(op==="key") {
       const codes={Enter:13,Tab:9,Escape:27,Backspace:8,ArrowUp:38,ArrowDown:40};
@@ -336,12 +423,19 @@ function create(options) {
       }
       if(!p.mobile){
         const point={x,y,button:"left",clickCount:1};
-        await send(p,"Input.dispatchMouseEvent",{type:"mousePressed",...point});
+        await deadline(send(p,"Input.dispatchMouseEvent",{type:"mousePressed",...point}),1600);
+        guard();
         return send(p,"Input.dispatchMouseEvent",{type:"mouseReleased",...point});
       }
-      await send(p,"Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});
-      try{guard();}catch(e){await send(p,"Input.dispatchTouchEvent",{type:"touchCancel",touchPoints:[]}).catch(()=>{});throw e;}
-      await send(p,"Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+      const touch=(type,touchPoints=[])=>deadline(send(p,"Input.dispatchTouchEvent",{type,touchPoints}),1600);
+      try{
+        await touch("touchStart",[{x,y}]);
+        guard();
+        await touch("touchEnd");
+      }catch(error){
+        void touch("touchCancel").catch(()=>{});
+        throw error;
+      }
       return;
     }
     throw Error("Unknown browser action");
@@ -374,10 +468,10 @@ function create(options) {
       for(const other of pages.values())if(other.cast)endCast(other);
       const cast=p.cast={version:p.version};
       try{
-        await send(p,"Page.bringToFront");
+        await deadline(send(p,"Page.bringToFront"),900);
         if(cast!==p.cast)return;
-        await send(p,"Page.startScreencast",{format:"jpeg",quality:93,everyNthFrame:1,
-          maxWidth:Math.round(p.width*p.density),maxHeight:Math.round(p.height*p.density)});
+        await deadline(send(p,"Page.startScreencast",{format:"jpeg",quality:93,everyNthFrame:1,
+          maxWidth:Math.round(p.width*p.density),maxHeight:Math.round(p.height*p.density)}),1200);
       }catch{
         if(cast!==p.cast)return;
         p.noCast=true;endCast(p);return shot(p);
@@ -386,7 +480,7 @@ function create(options) {
     const cast=p.cast;
     if(!cast)return;
     clearTimeout(cast.timer);
-    cast.timer=setTimeout(()=>endCast(p),800);
+    cast.timer=setTimeout(()=>endCast(p),1500);
     if(!cast.image){
       if(!cast.wait)cast.wait=new Promise(resolve=>{
         const timer=setTimeout(resolve,stream?180:70);
@@ -405,14 +499,16 @@ function create(options) {
     return image||(stream?null:shot(p));
   }
   async function shot(p,format="jpeg"){
+    if(p.captureLayout!==p.layout){p.captureLayout=p.layout;p.frameRequest=null;}
     if(!p.frameRequest){
       const capture=async()=>{
-        await send(p,"Page.bringToFront");
+        if(!p.cast)await deadline(send(p,"Page.bringToFront"),900);
         const params={format,fromSurface:true,captureBeyondViewport:false};
         if(format==="jpeg")Object.assign(params,{quality:91,optimizeForSpeed:true});
         return (await send(p,"Page.captureScreenshot",params)).data;
       };
-      p.frameRequest=capture().finally(()=>{p.frameRequest=null;});
+      const task=deadline(capture(),2400).finally(()=>{if(p.frameRequest===task)p.frameRequest=null;});
+      p.frameRequest=task;
     }
     return p.frameRequest;
   }
@@ -456,7 +552,7 @@ function create(options) {
       if(p.visit===visit){p.failed=true;p.loading=false;}
     });
   }
-  async function ui(a) {
+  async function ui(a,agent) {
     const op=a.action;
     if(op==="list")return {tabs:list()};
     if(op==="cookies")return siteCookies(a);
@@ -475,6 +571,19 @@ function create(options) {
     const p=op==="take"?pages.get(a.tab):page(a);
     if(!p)throw Error("Tab unavailable");
     if(a.stream&&p.layout!==a.layout)throw Error("Page changed");
+    const alters=["navigate","back","forward","reload","stop","click","input","key","scroll","device","dialog","zoom","close"].includes(op);
+    if(alters&&agent){
+      const access=grant(p,agent);
+      if(access?.held)return takeover();
+      if(!access?.write||p.generation!==a.controlRevision)throw Error("Control changed");
+      claim(p);
+    }else if(alters&&control(p)==="ai")return {error:"aiControl",tabs:list()};
+    else if(alters&&a.controlRevision!=null&&a.controlRevision!==p.generation)throw Error("Page changed");
+    const revision=p.generation;
+    const unchanged=()=>{
+      if(page(a)!==p||revision!==p.generation||agent&&!agent.validate())throw Error("Page changed");
+    };
+    if(op==="reconnect"){endCast(p);p.noCast=false;p.frameRequest=null;return {tabs:list()};}
     if(op==="frame"){
       const layout=p.layout;
       if(a.stream){
@@ -483,7 +592,7 @@ function create(options) {
         if(page(a)!==p||layout!==p.layout||p.dialog)throw Error("Page changed");
         return {image};
       }
-      if(!a.motion)endCast(p);
+      if(!a.motion&&!a.keepWarm)endCast(p);
       const image=await (a.motion?motion(p):shot(p,a.sharp?"png":"jpeg"));
       if(layout!==p.layout||!image)return {tabs:list()};
       if(page(a)!==p)throw Error("Page changed");
@@ -500,7 +609,7 @@ function create(options) {
     }else if(op==="device"||op==="resize"){
       await device(p,op==="resize"?{width:a.width,height:a.height,dpr:a.dpr}:a,op==="device");
       if(op==="resize")return {tabs:list(),focusRect:p.focusRect};
-      if(op==="device"&&p.url!=="about:blank")await send(p,"Page.reload",{ignoreCache:true});
+      if(op==="device"&&p.url!=="about:blank"){unchanged();await send(p,"Page.reload",{ignoreCache:true});}
     }else if(op==="revoke"){
       if(a.key) {
         const value=p.grants.get(a.key);
@@ -510,7 +619,7 @@ function create(options) {
       }else revoke(p);
     }else if(op==="resume"){
       if(!p.paused||p.writers||!p.grants.has(p.paused))throw Error("No paused writer");
-      p.writers=p.paused;p.paused=null;p.generation++;
+      p.writers=p.paused;p.paused=null;p.generation++;p.ai=true;
     }else if(op==="take")take(p);
     else if(op==="close"){
       revoke(p);
@@ -519,7 +628,7 @@ function create(options) {
     }else if(op==="dialog"){
       await send(p,"Page.handleJavaScriptDialog",{accept:!!a.accept});
     }else{
-      const element=await action(p,op,a,()=>page(a));
+      const element=await action(p,op,a,unchanged);
       if(op==="scroll"&&a.stream)return {};
       if(op==="pick")return {element,tab:p.tab,version:p.version};
       if(op==="click"){
@@ -542,14 +651,19 @@ function create(options) {
       }
       return {tabs};
     }
-    const p=page(args),generation=p.generation;
+    const p=page(args);
+    const write=!["snapshot","screenshot","debug","element"].includes(op);
+    const access=grant(p,ctx);
+    if(write&&access?.held)return takeover();
+    if(write&&!access?.write)throw Error("Tab permission unavailable");
+    if(p.active)throw Error("Tab is busy");
+    let generation=p.generation;
     const guard=()=>{
       const access=grant(page(args),ctx);
-      if(!access||p.generation!==generation||op==="debug"&&!access.debug||
+      if(!access||write&&p.generation!==generation||op==="debug"&&!access.debug||
           !["snapshot","screenshot","debug","element"].includes(op)&&!access.write)throw Error("Tab permission unavailable");
     };
     guard();
-    if(p.active)throw Error("Tab is busy");
     const activity={op,threadId:ctx.threadId,chain:ctx.chain,time:Date.now()};
     p.active=p.last=activity;
     try{
@@ -561,7 +675,7 @@ function create(options) {
       return {element};
     }
     if(op==="screenshot"){
-      const data=await shot(p);
+      const data=p.cast?.recent&&Date.now()-p.cast.at<120?p.cast.recent:await shot(p);
       guard();
       return {content:[{type:"image",data,mimeType:data.startsWith("iVBOR")?"image/png":"image/jpeg"}]};
     }
@@ -572,11 +686,16 @@ function create(options) {
       guard();
       return {...info(p),content,diagnostics};
     }
-    await action(p,op,args,guard);
-    return {submitted:true,tab:p.tab};
+    return await confirmedAction(p,op,args,guard,ctx,()=>{
+      if(p.generation!==generation&&grant(p,ctx)?.write)return false;
+      guard();
+      claim(p);
+      generation=p.generation;
+      return true;
+    });
     }finally{if(p.active===activity)p.active=null;}
   }
-  return {tools,ui,call,stop,version:"2.8.0",localCookie(a){
+  return {tools,ui,call,stop,version:"2.9.0",localCookie(a){
     if(!["cookieDetail","removeCookie","editCookie"].includes(a.action))throw Error("Invalid operation");
     return siteCookies(a);
   }};

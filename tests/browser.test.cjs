@@ -19,7 +19,7 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
     if(req.url==="/slow")return;
     res.setHeader("Content-Type","text/html");
     res.end('<html><head><title>demo</title><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>'+
-      (req.url==="/private"?'<input type="password">':'<button style="width:220px;height:110px" onclick="this.innerText=123">Select</button>')+'</body></html>');
+      (req.url==="/private"?'<input type="password"><div style="height:4000px"></div>':'<button style="width:220px;height:110px" onclick="this.innerText=123">Select</button>')+'</body></html>');
   });
   fixture.listen(0,"127.0.0.1");
   await once(fixture,"listening");
@@ -114,11 +114,19 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
   await b.ui({action:"share",...ref,recipient:peer});
   await assert.rejects(call("click",coords,peer));
   await assert.rejects(call("debug",ref,peer));
+  assert.equal((await get(first)).control,"manual");
+  assert.equal((await call("input",{...ref,text:"大熊猫"})).status,"not_executed");
+  assert.equal((await get(first)).control,"manual");
   await call("click",coords);
+  assert.equal((await get(first)).control,"ai");
+  assert.equal((await b.ui({...coords,action:"click"})).error,"aiControl");
+  assert.ok((await b.ui({...coords,action:"pick"})).element);
   await new Promise(resolve=>setTimeout(resolve,150));
   assert.match((await call("snapshot",ref,peer)).content.text,/123/);
   await b.ui({action:"take",...ref});
-  await assert.rejects(call("click",coords));
+  assert.deepEqual(await call("click",coords),{status:"user_takeover",executed:false,message:"用户正在接手中",retryable:false});
+  assert.ok((await call("screenshot",ref)).content[0].data);
+  assert.equal((await get(first)).control,"user");
   assert.equal((await get(first)).paused,"A");
   await b.ui({action:"resume",...ref});
   assert.equal((await call("tabs")).tabs[0].write,true);
@@ -139,10 +147,15 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
   await b.ui({action:"share",recipient:a,...login,write:true});
   await b.ui({action:"click",...login,x:12,y:14});
   await b.ui({action:"input",...login,text:"fixture"});
+  assert.equal((await call("input",{...login,text:"大熊猫"})).status,"user_takeover");
+  await b.ui({action:"resume",...login});
+  assert.equal((await call("input",{...login,text:"大熊猫"})).status,"confirmed");
+  assert.ok((await call("scroll",{...login,delta:200})).delta>0);
   assert.equal((await call("tabs")).tabs[0].write,true);
   assert(!JSON.stringify(await call("snapshot",login)).includes("fixture"));
   await b.ui({action:"resize",...login,width:380,height:280});
   assert.equal((await get(first)).height,280);
+  await b.ui({action:"take",...login});
   await b.ui({action:"device",...login,mode:"desktop"});
   assert.equal((await get(first)).width,1280);
   await waitFor(first,s=>s.version!==login.version);
