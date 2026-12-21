@@ -18,7 +18,7 @@ function launch({displayScale=1,chrome,temporary,profile:stored,observe=()=>{},e
     "--window-size=440,820","--force-device-scale-factor="+displayScale],{stdio:["ignore","ignore","ignore","pipe","pipe"]});
   observe(child,"Chromium");
   const waiting=new Map();
-  let sequence=0,buffer="",closed=false;
+  let sequence=0,parts=[],closed=false;
   function lost() {
     if(closed)return;
     closed=true;
@@ -41,10 +41,12 @@ function launch({displayScale=1,chrome,temporary,profile:stored,observe=()=>{},e
   output.on("end",lost);
   output.setEncoding("utf8");
   output.on("data",data=>{
-    buffer+=data;
-    for(let end;(end=buffer.indexOf("\0"))>=0;) {
-      const record=buffer.slice(0,end);
-      buffer=buffer.slice(end+1);
+    // A screencast packet spans many pipe reads. Scan each chunk only once.
+    for(let end;(end=data.indexOf("\0"))>=0;) {
+      parts.push(data.slice(0,end));
+      const record=parts.length===1?parts[0]:parts.join("");
+      parts=[];
+      data=data.slice(end+1);
       if(!record)continue;
       let packet;
       try{packet=JSON.parse(record);}catch{continue;}
@@ -55,6 +57,7 @@ function launch({displayScale=1,chrome,temporary,profile:stored,observe=()=>{},e
         else response.resolve(packet.result);
       }else if(packet.method)event(packet);
     }
+    if(data)parts.push(data);
   });
   function send(method,params={},sessionId) {
     if(closed)return Promise.reject(Error("Browser disconnected"));

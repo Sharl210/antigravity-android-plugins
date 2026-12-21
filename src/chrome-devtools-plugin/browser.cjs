@@ -358,7 +358,7 @@ function create(options) {
     }
     return false;
   }
-  async function motion(p){
+  async function motion(p,stream=false){
     if(p.noCast)return shot(p);
     if(!p.cast){
       for(const other of pages.values())if(other.cast)endCast(other);
@@ -377,10 +377,14 @@ function create(options) {
     if(!cast)return;
     clearTimeout(cast.timer);
     cast.timer=setTimeout(()=>endCast(p),800);
-    if(!cast.image)await new Promise(resolve=>{
-      const timer=setTimeout(resolve,70);
-      cast.ready=()=>{clearTimeout(timer);resolve();};
-    });
+    if(!cast.image){
+      if(!cast.wait)cast.wait=new Promise(resolve=>{
+        const timer=setTimeout(resolve,stream?180:70);
+        cast.ready=()=>{clearTimeout(timer);resolve();};
+      });
+      await cast.wait;
+      cast.wait=null;
+    }
     if(p.cast!==cast)return;
     const image=cast.image;
     cast.ready=cast.image=null;
@@ -388,7 +392,7 @@ function create(options) {
       // An already-running process may have started on a lower density display.
       endCast(p);p.noCast=true;return shot(p);
     }
-    return image||shot(p);
+    return image||(stream?null:shot(p));
   }
   async function shot(p,format="jpeg"){
     if(!p.frameRequest){
@@ -452,8 +456,15 @@ function create(options) {
     }
     const p=op==="take"?pages.get(a.tab):page(a);
     if(!p)throw Error("Tab unavailable");
+    if(a.stream&&p.layout!==a.layout)throw Error("Page changed");
     if(op==="frame"){
       const layout=p.layout;
+      if(a.stream){
+        if(p.dialog)throw Error("Page changed");
+        const image=await motion(p,true);
+        if(page(a)!==p||layout!==p.layout||p.dialog)throw Error("Page changed");
+        return {image};
+      }
       if(!a.motion)endCast(p);
       const image=await (a.motion?motion(p):shot(p,a.sharp?"png":"jpeg"));
       if(layout!==p.layout||!image)return {tabs:list()};
@@ -485,6 +496,7 @@ function create(options) {
       await send(p,"Page.handleJavaScriptDialog",{accept:!!a.accept});
     }else{
       const element=await action(p,op,a,()=>page(a));
+      if(op==="scroll"&&a.stream)return {};
       if(op==="pick")return {element,tab:p.tab,version:p.version};
       if(op==="click"){
         await new Promise(resolve=>setTimeout(resolve,45));
@@ -540,7 +552,7 @@ function create(options) {
     return {submitted:true,tab:p.tab};
     }finally{if(p.active===activity)p.active=null;}
   }
-  return {tools,ui,call,stop,version:"2.6.0",localCookie(a){
+  return {tools,ui,call,stop,version:"2.7.0",localCookie(a){
     if(!["cookieDetail","removeCookie","editCookie"].includes(a.action))throw Error("Invalid operation");
     return siteCookies(a);
   }};

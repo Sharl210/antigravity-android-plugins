@@ -74,6 +74,25 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
     assert.equal(data.readUInt16BE(sof+7),440*dpr);
     assert.equal(data.readUInt16BE(sof+5),820*dpr);
   }
+  const current=await get(first);
+  const live={...ref,layout:current.layout,stream:true};
+  await assert.rejects(b.ui({...live,action:"frame",layout:live.layout-1}),/changed/);
+  await assert.rejects(b.ui({...live,action:"scroll",layout:live.layout-1,delta:20}),/changed/);
+  await b.ui({...live,action:"frame",sharp:true,stream:false});
+  let data;
+  for(let i=0;i<5&&!data;i++){
+    await b.ui({...live,action:"scroll",delta:12,horizontal:0});
+    const next=await b.ui({...live,action:"frame"});
+    assert.equal(next.tabs,undefined);
+    if(next.image)data=Buffer.from(next.image,"base64");
+  }
+  assert.ok(data);
+  const marker=data.indexOf(Buffer.from([255,192]));
+  assert.ok(marker>0);
+  assert.equal(data.readUInt16BE(marker+7),880);
+  assert.equal(data.readUInt16BE(marker+5),1640);
+  await b.ui({...live,action:"scroll",delta:-60,horizontal:0});
+  await b.ui({...live,action:"frame",sharp:true,stream:false});
   assert.deepEqual((await call("tabs")).tabs,[]);
   const picked=await b.ui({action:"pick",...coords});
   assert.equal(picked.element.text,"Select");
