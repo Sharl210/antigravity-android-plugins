@@ -24,8 +24,9 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
   fixture.listen(0,"127.0.0.1");
   await once(fixture,"listening");
   const url="http://127.0.0.1:"+fixture.address().port;
-  let starts=0;
+  let starts=0,fast=false;
   const b=create({chrome:process.env.CHROME,temporary:dir,observe:()=>starts++,launch:opts=>{
+    fast=opts.highRefresh;
     const pipe=require("../src/chrome-devtools-plugin/pipe.cjs");
     return pipe.launch({...opts,event:msg=>{
       if(process.env.CE_TEST_EVENTS&&["Target.targetInfoChanged","Target.targetDestroyed","Page.frameNavigated"].includes(msg.method))
@@ -45,7 +46,8 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
   const call=(name,args={},ctx=a)=>b.call({name:"browser_"+name,arguments:args},ctx);
   assert.deepEqual(await call("tabs"),{tabs:[]});
   assert.equal(starts,0);
-  const first=(await b.ui({action:"open",url,dpr:2})).tab;
+  const first=(await b.ui({action:"open",url,dpr:2,refreshHz:240})).tab;
+  assert.equal(fast,true);
   const second=(await b.ui({action:"open",url})).tab;
   assert.equal(starts,1);
   const get=async id=>(await b.ui({action:"list"})).tabs.find(t=>t.tab===id);
@@ -80,6 +82,8 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
   await assert.rejects(b.ui({...live,action:"frame",layout:live.layout-1}),/changed/);
   await assert.rejects(b.ui({...live,action:"scroll",layout:live.layout-1,delta:20}),/changed/);
   await b.ui({...live,action:"frame",sharp:true,stream:false});
+  const direct=await b.ui({...live,action:"frame",refreshHz:240});
+  assert.ok(Buffer.from(direct.image,"base64").indexOf(Buffer.from([255,192]))>0);
   let data;
   for(let i=0;i<5&&!data;i++){
     await b.ui({...live,action:"scroll",delta:12,horizontal:0});

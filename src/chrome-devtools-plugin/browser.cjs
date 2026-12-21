@@ -130,12 +130,12 @@ function create(options) {
     if(instance)closing=instance.close();
     await closing;
   }
-  async function ensure(dpr){
+  async function ensure(dpr,refreshHz=0){
     await closing;
     if(!starting) {
       // Screencast samples the native display surface, not the emulated DPR.
       const displayScale=Math.max(1,Number(dpr)||1);
-      const instance=(options.launch||launch)({...options,displayScale,profile:options.profile?.(),event,exit:()=>{
+      const instance=(options.launch||launch)({...options,highRefresh:refreshHz>100,displayScale,profile:options.profile?.(),event,exit:()=>{
         if(browser!==instance)return;
         browser=null;void stop();
       }});
@@ -175,7 +175,7 @@ function create(options) {
     const ratio=Number(a.dpr)||p.dpr||1;
     const density=Math.max(1,Math.min(ratio*(a.width||p.viewWidth||width)/width,Math.sqrt(4608000/(width*height))));
     endCast(p);
-    p.noCast=false;
+    p.noCast=false;p.direct=null;
     p.layout=(p.layout||0)+1;
     await send(p,"Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:density,mobile});
     p.dpr=ratio;p.density=density;
@@ -210,7 +210,7 @@ function create(options) {
     creating++;
     let p,instance,target;
     try {
-      instance=await ensure(settings.dpr);
+      instance=await ensure(settings.dpr,settings.refreshHz);
       const {targetId}=await instance.send("Target.createTarget",{url:"about:blank"});
       target=targetId;
       const {sessionId}=await instance.send("Target.attachToTarget",{targetId,flatten:true});
@@ -462,6 +462,30 @@ function create(options) {
     }
     return false;
   }
+  // DevToolsVideoConsumer defaults to a 10ms minimum capture period.
+  // Pull the current compositor surface directly on faster displays. Keep the
+  // normal damage-driven path on devices that cannot sustain the extra work.
+  async function directFrame(p){
+    let direct=p.direct;
+    if(!direct||direct.version!==p.version){
+      endCast(p);
+      direct=p.direct={version:p.version,count:0,elapsed:0,slowUntil:0};
+    }
+    if(direct.slowUntil>Date.now())return motion(p,true);
+    if(!direct.count){
+      endCast(p);
+      await deadline(send(p,"Page.bringToFront"),900);
+    }
+    if(p.direct!==direct||p.version!==direct.version)return;
+    const start=performance.now();
+    const image=await shot(p,"jpeg",true);
+    direct.elapsed+=performance.now()-start;
+    if(++direct.count===12){
+      if(direct.elapsed>120)direct.slowUntil=Date.now()+15000;
+      direct.count=direct.elapsed=0;
+    }
+    return image;
+  }
   async function motion(p,stream=false){
     if(p.noCast)return shot(p);
     if(!p.cast){
@@ -498,11 +522,11 @@ function create(options) {
     }
     return image||(stream?null:shot(p));
   }
-  async function shot(p,format="jpeg"){
+  async function shot(p,format="jpeg",foreground=false){
     if(p.captureLayout!==p.layout){p.captureLayout=p.layout;p.frameRequest=null;}
     if(!p.frameRequest){
       const capture=async()=>{
-        if(!p.cast)await deadline(send(p,"Page.bringToFront"),900);
+        if(!p.cast&&!foreground)await deadline(send(p,"Page.bringToFront"),900);
         const params={format,fromSurface:true,captureBeyondViewport:false};
         if(format==="jpeg")Object.assign(params,{quality:91,optimizeForSpeed:true});
         return (await send(p,"Page.captureScreenshot",params)).data;
@@ -583,12 +607,12 @@ function create(options) {
     const unchanged=()=>{
       if(page(a)!==p||revision!==p.generation||agent&&!agent.validate())throw Error("Page changed");
     };
-    if(op==="reconnect"){endCast(p);p.noCast=false;p.frameRequest=null;return {tabs:list()};}
+    if(op==="reconnect"){endCast(p);p.direct=null;p.noCast=false;p.frameRequest=null;return {tabs:list()};}
     if(op==="frame"){
       const layout=p.layout;
       if(a.stream){
         if(p.dialog)throw Error("Page changed");
-        const image=await motion(p,true);
+        const image=await (a.refreshHz>100?directFrame(p):motion(p,true));
         if(page(a)!==p||layout!==p.layout||p.dialog)throw Error("Page changed");
         return {image};
       }
@@ -695,7 +719,7 @@ function create(options) {
     });
     }finally{if(p.active===activity)p.active=null;}
   }
-  return {tools,ui,call,stop,version:"2.9.0",localCookie(a){
+  return {tools,ui,call,stop,version:"2.10.0",localCookie(a){
     if(!["cookieDetail","removeCookie","editCookie"].includes(a.action))throw Error("Invalid operation");
     return siteCookies(a);
   }};
