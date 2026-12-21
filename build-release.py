@@ -6,11 +6,10 @@ from zipfile import ZipFile, ZipInfo, ZIP_STORED
 root = Path(__file__).resolve().parent
 dest = root / "dist"
 dest.mkdir(exist_ok=True)
-tag = "plugins-v2.11.0"
+tag = "plugins-v2.12.0"
 base = "https://github.com/Sharl210/antigravity-android-plugins/releases/download/" + tag + "/"
 plugins = []
-source = root / "src/chrome-devtools-plugin"
-license_text = (source / "LICENSE").read_bytes()
+license_text = (root / "Apache-2.0.txt").read_bytes()
 
 
 def add(archive, name, content):
@@ -41,8 +40,6 @@ def publish(name, data, origin):
                         modules={k: hashlib.sha256(v).hexdigest() for k, v in sorted(data.items()) if k.endswith(".cjs")}))
 
 
-publish(source.name, {file.relative_to(source).as_posix(): file.read_bytes()
-                      for file in source.rglob("*") if file.is_file()}, "source")
 for plugin in ["github", "android-cli-plugin"]:
     with ZipFile(root / "plugins" / plugin / (plugin + ".zip")) as zipped:
         publish(plugin, {entry.filename: zipped.read(entry) for entry in zipped.infolist()

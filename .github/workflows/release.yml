@@ -20,15 +20,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Test two isolated tabs in Chrome
-        run: |
-          export CHROME="$(command -v google-chrome)"
-          node --test tests/browser.test.cjs
       - name: Package and verify
         run: |
           python3 build-release.py
           cd dist
           sha256sum -c SHA256SUMS
+          node -e 'const ids=require("./catalog.json").plugins.map(p=>p.id);if (ids.includes("chrome-devtools-plugin") || !ids.length) process.exit(1)'
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

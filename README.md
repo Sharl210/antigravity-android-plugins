@@ -1,6 +1,6 @@
 # Codex Android 内置插件
 
-[正式版本](https://github.com/Sharl210/antigravity-android-plugins/releases/latest)由本仓库的 main 打包。浏览器源码位于 src/chrome-devtools-plugin，测试使用 Node.js 24 与独立的 Chrome 临时资料。GitHub 和 Android CLI 沿用上游包。以下为分叉时保留的项目介绍，旧市场清单不用于 Codex Android 更新。
+[正式版本](https://github.com/Sharl210/antigravity-android-plugins/releases/latest)由本仓库的 main 打包。自 Codex Android 26.51215.29 起，浏览器由[主应用](https://github.com/Sharl210/codex-android/blob/main/docs/maintenance.md)维护和发布。src/chrome-devtools-plugin 仅作历史存档，不再编入新插件包。GitHub 和 Android CLI 沿用上游包。以下为分叉时保留的项目介绍，旧市场清单不用于 Codex Android 更新。
 
 <div align="center">
 
