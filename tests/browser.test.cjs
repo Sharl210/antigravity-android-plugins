@@ -16,6 +16,7 @@ test("only web addresses without inline credentials",()=>{
 test("private pipe, two real pages, versioning and user takeover",{timeout:105000},async t=>{
   const dir=fs.mkdtempSync(path.join(require("node:os").tmpdir(),"ce-chrome-"));
   const fixture=http.createServer((req,res)=>{
+    if(req.url==="/slow")return;
     res.setHeader("Content-Type","text/html");
     res.end('<html><head><title>demo</title><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>'+
       (req.url==="/private"?'<input type="password">':'<button style="width:220px;height:110px" onclick="this.innerText=123">Select</button>')+'</body></html>');
@@ -153,6 +154,14 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
   await b.ui({action:"navigate",tab:second,version:last.version,url:"about:blank"});
   await waitFor(second,s=>s?.url==="about:blank"&&s?.version!==last.version);
   assert.equal((await call("tabs")).tabs[0].write,true);
+  const slow=await b.ui({action:"open",url:url+"/slow",interactive:true});
+  const pending=slow.tabs.find(t=>t.tab===slow.tab);
+  assert.equal(pending.loading,true);
+  await b.ui({action:"stop",tab:slow.tab,version:pending.version});
+  await waitFor(slow.tab,s=>!s.loading&&!s.failed);
+  await b.ui({action:"navigate",interactive:true,tab:slow.tab,version:(await get(slow.tab)).version,url});
+  await waitFor(slow.tab,s=>s.url===url+"/"&&!s.loading&&!s.failed);
+  await b.ui({action:"close",tab:slow.tab,version:(await get(slow.tab)).version});
   const created=await b.ui({action:"open",recipient:a,write:true,all:true,debug:true});
   assert.equal((await call("tabs",{},peer)).tabs[0].tab,created.tab);
   assert.equal((await call("tabs",{},peer)).tabs[0].write,true);
