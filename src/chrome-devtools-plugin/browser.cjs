@@ -117,10 +117,12 @@ function create(options) {
     if(instance)closing=instance.close();
     await closing;
   }
-  async function ensure(){
+  async function ensure(dpr){
     await closing;
     if(!starting) {
-      const instance=(options.launch||launch)({...options,profile:options.profile?.(),event,exit:()=>{
+      // Screencast samples the native display surface, not the emulated DPR.
+      const displayScale=Math.max(1,Number(dpr)||1);
+      const instance=(options.launch||launch)({...options,displayScale,profile:options.profile?.(),event,exit:()=>{
         if(browser!==instance)return;
         browser=null;void stop();
       }});
@@ -160,6 +162,7 @@ function create(options) {
     const ratio=Number(a.dpr)||p.dpr||1;
     const density=Math.max(1,Math.min(ratio*(a.width||p.viewWidth||width)/width,Math.sqrt(4608000/(width*height))));
     endCast(p);
+    p.noCast=false;
     p.layout=(p.layout||0)+1;
     await send(p,"Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:density,mobile});
     p.dpr=ratio;p.density=density;
@@ -189,7 +192,7 @@ function create(options) {
     creating++;
     let p,instance,target;
     try {
-      instance=await ensure();
+      instance=await ensure(settings.dpr);
       const {targetId}=await instance.send("Target.createTarget",{url:"about:blank"});
       target=targetId;
       const {sessionId}=await instance.send("Target.attachToTarget",{targetId,flatten:true});
@@ -341,6 +344,20 @@ function create(options) {
     cast.ready?.();
     if(browser&&pages.get(p.tab)===p)void send(p,"Page.stopScreencast").catch(()=>{});
   }
+  function fullSize(p,image){
+    // JPEG SOF width and height. Only decode the marker prefix.
+    const bytes=Buffer.from(image.slice(0,4096),"base64");
+    for(let i=2;i+9<bytes.length&&bytes[i]===255;){
+      const marker=bytes[i+1],len=bytes.readUInt16BE(i+2);
+      if(marker===192||marker===193||marker===194){
+        return Math.abs(bytes.readUInt16BE(i+5)-p.height*p.density)<=1&&
+          Math.abs(bytes.readUInt16BE(i+7)-p.width*p.density)<=1;
+      }
+      if(len<2)break;
+      i+=len+2;
+    }
+    return false;
+  }
   async function motion(p){
     if(p.noCast)return shot(p);
     if(!p.cast){
@@ -349,7 +366,7 @@ function create(options) {
       try{
         await send(p,"Page.bringToFront");
         if(cast!==p.cast)return;
-        await send(p,"Page.startScreencast",{format:"jpeg",quality:88,everyNthFrame:1,
+        await send(p,"Page.startScreencast",{format:"jpeg",quality:93,everyNthFrame:1,
           maxWidth:Math.round(p.width*p.density),maxHeight:Math.round(p.height*p.density)});
       }catch{
         if(cast!==p.cast)return;
@@ -367,6 +384,10 @@ function create(options) {
     if(p.cast!==cast)return;
     const image=cast.image;
     cast.ready=cast.image=null;
+    if(image&&!fullSize(p,image)){
+      // An already-running process may have started on a lower density display.
+      endCast(p);p.noCast=true;return shot(p);
+    }
     return image||shot(p);
   }
   async function shot(p,format="jpeg"){
@@ -519,7 +540,7 @@ function create(options) {
     return {submitted:true,tab:p.tab};
     }finally{if(p.active===activity)p.active=null;}
   }
-  return {tools,ui,call,stop,version:"2.5.0",localCookie(a){
+  return {tools,ui,call,stop,version:"2.6.0",localCookie(a){
     if(!["cookieDetail","removeCookie","editCookie"].includes(a.action))throw Error("Invalid operation");
     return siteCookies(a);
   }};

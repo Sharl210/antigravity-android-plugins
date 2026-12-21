@@ -44,7 +44,7 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
   const call=(name,args={},ctx=a)=>b.call({name:"browser_"+name,arguments:args},ctx);
   assert.deepEqual(await call("tabs"),{tabs:[]});
   assert.equal(starts,0);
-  const first=(await b.ui({action:"open",url})).tab;
+  const first=(await b.ui({action:"open",url,dpr:2})).tab;
   const second=(await b.ui({action:"open",url})).tab;
   assert.equal(starts,1);
   const get=async id=>(await b.ui({action:"list"})).tabs.find(t=>t.tab===id);
@@ -65,6 +65,15 @@ test("private pipe, two real pages, versioning and user takeover",{timeout:10500
   const sharp=await b.ui({action:"frame",sharp:true,...ref});
   assert.equal(sharp.mime,"image/png");
   assert.equal(Buffer.from(sharp.image,"base64").readUInt32BE(16),880);
+  for(const dpr of [2,3,2]){
+    await b.ui({action:"resize",...ref,width:440,height:820,dpr});
+    const moving=await b.ui({action:"frame",motion:true,...ref});
+    const data=Buffer.from(moving.image,"base64");
+    const sof=data.indexOf(Buffer.from([255,192]));
+    assert(sof>0);
+    assert.equal(data.readUInt16BE(sof+7),440*dpr);
+    assert.equal(data.readUInt16BE(sof+5),820*dpr);
+  }
   assert.deepEqual((await call("tabs")).tabs,[]);
   const picked=await b.ui({action:"pick",...coords});
   assert.equal(picked.element.text,"Select");

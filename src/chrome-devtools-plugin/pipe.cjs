@@ -5,7 +5,7 @@ const fs=require("node:fs");
 const path=require("node:path");
 
 // Chromium's --remote-debugging-pipe reads fd 3 and writes fd 4. Messages are NUL terminated.
-function launch({chrome,temporary,profile:stored,observe=()=>{},event,exit}) {
+function launch({displayScale=1,chrome,temporary,profile:stored,observe=()=>{},event,exit}) {
   fs.mkdirSync(temporary,{recursive:true,mode:0o700});
   if(stored){
     fs.mkdirSync(stored,{recursive:true,mode:0o700});
@@ -15,7 +15,7 @@ function launch({chrome,temporary,profile:stored,observe=()=>{},event,exit}) {
   const child=spawn(chrome,["--headless=new","--no-first-run","--no-default-browser-check",
     "--disable-background-networking","--disable-sync","--disable-extensions","--disable-component-update",
     "--disable-save-password-bubble","--no-startup-window","--remote-debugging-pipe","--user-data-dir="+profile,
-    "--window-size=440,820"],{stdio:["ignore","ignore","ignore","pipe","pipe"]});
+    "--window-size=440,820","--force-device-scale-factor="+displayScale],{stdio:["ignore","ignore","ignore","pipe","pipe"]});
   observe(child,"Chromium");
   const waiting=new Map();
   let sequence=0,buffer="",closed=false;
